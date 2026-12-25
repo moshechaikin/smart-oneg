@@ -564,8 +564,16 @@ details[open] > *:not(summary) { animation: page-enter 0.22s ease-out; }
   -webkit-backdrop-filter: saturate(1.6) blur(22px); backdrop-filter: saturate(1.6) blur(22px);
   border-color: var(--gl-line) !important;
 }
+/* the floating tab bar sits just above the home indicator, not a full
+   safe-area inset above it (that read as floating way too high): ~20pt up on
+   Face ID iPhones, 10px on phones with no home indicator */
+:root { --gl-tab-bottom: max(10px, calc(env(safe-area-inset-bottom, 0px) - 14px)); }
+@media (max-width: 1023px) {
+  /* back to top keeps the same small gap above the (lowered) tab bar */
+  :root button[aria-label="Back to top"] { bottom: calc(var(--gl-tab-bottom) + 78px) !important; }
+}
 :root nav.fixed.bottom-0 {
-  left: 12px; right: 12px; bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  left: 12px; right: 12px; bottom: var(--gl-tab-bottom);
   padding: 4px 6px !important; border-radius: 28px;
   background: color-mix(in srgb, var(--gl-card-solid) 72%, transparent) !important;
   -webkit-backdrop-filter: saturate(1.8) blur(24px); backdrop-filter: saturate(1.8) blur(24px);
