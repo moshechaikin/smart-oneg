@@ -31,6 +31,87 @@ export function mount(node, ...children) {
   return node;
 }
 
+/**
+ * Render the small Markdown subset our release notes actually use: `##`/`###`
+ * headings, `-` bullets, `**bold**`, `*italic*` and `` `code` ``.
+ *
+ * Builds real DOM nodes rather than assigning innerHTML ON PURPOSE. These notes
+ * are fetched over the network (smartoneg.com/version.json), so treating them
+ * as markup would make anyone who can serve or tamper with that file able to
+ * inject script into the app. Everything here lands as text content.
+ *
+ * Anything it doesn't recognize falls through as a plain paragraph, so an
+ * unsupported construct degrades to readable text instead of disappearing.
+ */
+function inlineMarkdown(text) {
+  const out = [];
+  // ** before * so bold isn't eaten as two italics; `code` is independent
+  const re = /\*\*([^*]+)\*\*|`([^`]+)`|\*([^*]+)\*/g;
+  let last = 0; let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m[1] !== undefined) out.push(el('strong', {}, m[1]));
+    else if (m[2] !== undefined) out.push(el('code', { class: 'px-1 py-0.5 rounded bg-stone-200/70 dark:bg-stone-700/70 text-[0.92em]' }, m[2]));
+    else out.push(el('em', {}, m[3]));
+    last = re.lastIndex;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+/**
+ * One-line gist of a release-notes blob, for the About dialog. The full notes
+ * are a changelog — rendering them inside a modal buries the version and the
+ * update button under a wall of text — so summarize to the section headings
+ * ("Webhooks (new) · Fixes · Away mode") and leave the detail to Settings.
+ *
+ * Falls back to the first bullet's bold lead-in, then to the first prose line,
+ * so notes written without headings still say something useful.
+ */
+export function notesSummary(text, max = 5) {
+  const lines = String(text ?? '').split('\n').map((l) => l.trim());
+  const strip = (t) => t.replace(/[*`]/g, '').trim();
+  const sections = lines.filter((l) => /^#{3,6}\s+/.test(l)).map((l) => strip(l.replace(/^#+\s+/, '')));
+  if (sections.length) {
+    return sections.slice(0, max).join(' · ') + (sections.length > max ? ' …' : '');
+  }
+  const first = lines.find((l) => l && !/^#/.test(l));
+  if (!first) return '';
+  const lead = /^[-*]\s+\*\*([^*]+)\*\*/.exec(first);
+  const t = lead ? strip(lead[1]) : strip(first.replace(/^[-*]\s+/, ''));
+  return t.length > 120 ? `${t.slice(0, 117)}…` : t;
+}
+
+export function renderNotes(text) {
+  const frag = document.createDocumentFragment();
+  let list = null;
+  const flushList = () => { if (list) { frag.append(list); list = null; } };
+  for (const raw of String(text ?? '').split('\n')) {
+    const line = raw.trim();
+    if (!line) { flushList(); continue; }
+    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
+    if (heading) {
+      flushList();
+      // the notes' top heading repeats the version shown right above the box
+      const cls = heading[1].length <= 2
+        ? 'font-semibold text-[1.05em] mt-3 mb-1'
+        : 'font-semibold mt-2.5 mb-0.5';
+      frag.append(el('div', { class: cls }, ...inlineMarkdown(heading[2])));
+      continue;
+    }
+    const bullet = /^[-*]\s+(.*)$/.exec(line);
+    if (bullet) {
+      if (!list) list = el('ul', { class: 'list-disc pl-5 space-y-1' });
+      list.append(el('li', {}, ...inlineMarkdown(bullet[1])));
+      continue;
+    }
+    flushList();
+    frag.append(el('p', { class: 'mt-1.5' }, ...inlineMarkdown(line)));
+  }
+  flushList();
+  return frag;
+}
+
 /** Toasts: fixed top-center pills with icon. Pass { ms } for a longer stay. */
 export function toast(message, kind = 'info', { ms = 3600 } = {}) {
   const styles = {
@@ -191,10 +272,31 @@ export function fmtDateRange(from, to) {
  * the vacation-home case) must not render as a bare start date — that reads
  * like a one-day window — so it says so explicitly.
  */
-export function fmtAwayWindow(from, to) {
+export function fmtAwayWindow(from, to, start = null, end = null) {
+  if (start && end) return `${fmtLocalDT(start)} → ${fmtLocalDT(end)}`;
+  if (start) return `from ${fmtLocalDT(start)}, until you turn it off`;
   if (!from) return '';
   const d = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   return to ? fmtDateRange(from, to) : `from ${d(from)}, until you turn it off`;
+}
+
+/** House-local 'YYYY-MM-DDTHH:mm' → "Fri, Jul 4, 9:00 AM". */
+export function fmtLocalDT(local) {
+  const dt = new Date(local);
+  if (Number.isNaN(dt.getTime())) return local;
+  return dt.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/**
+ * The away window as one line for the banner/card. A preset label already
+ * embeds its date ("Shabbos · Oct 10"), so it's used as is; explicit times
+ * (the opt-in extended window) are always spelled out after it.
+ */
+export function awayTag(a) {
+  if (!a) return '';
+  const times = a.start ? fmtAwayWindow(null, null, a.start, a.end) : '';
+  if (a.label) return times ? `${a.label} · ${times}` : a.label;
+  return fmtAwayWindow(a.from, a.to, a.start, a.end);
 }
 
 /**

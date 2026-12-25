@@ -7,7 +7,8 @@ const PATHS = {
   flame: 'M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z',
   calendar: 'M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
   candle: 'M12 2c1 1.4 1.8 2.5 1.8 3.6a1.8 1.8 0 1 1-3.6 0C10.2 4.5 11 3.4 12 2zM9.5 10.5h5V19a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1zM6 20h12',
-  kiddush: 'M8 22h8M12 15v7M12 15a5 5 0 0 0 5-5c0-1.8-.4-3.7-1.3-6H8.3C7.4 6.3 7 8.2 7 10a5 5 0 0 0 5 5z',
+  // kiddush, lock, server: from Tabler Icons (MIT, tabler.io/icons): glass-full, lock, server
+  kiddush: 'M8 21h8M12 15v6M17 3l1 7c0 3.012-2.686 5-6 5s-6-1.988-6-5l1-7h10zM6 10a5 5 0 0 1 6 0a5 5 0 0 0 6 0',
   thermometer: 'M14 4a2 2 0 1 0-4 0v10.5a4 4 0 1 0 4 0zM12 17.5v-6',
   sunset: 'M12 10V3M8 7l4 3 4-3M4 14h2M18 14h2M6.3 18.3l1.4-1.4M17.7 18.3l-1.4-1.4M8 21a4 4 0 0 1 8 0M2 21h20',
   shofar: 'M3 17c1.6 1.5 4.1 2.4 6.6 1.9 3.7-.8 6.5-3.3 8.9-7M18.5 12.5 21 6l-6.4 2.6',
@@ -50,20 +51,20 @@ const PATHS = {
   zap: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z',
   pencil: 'M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z',
   shield: 'M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1v7z',
-  lock: 'M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM7 11V7a5 5 0 0 1 10 0v4M12 16v2',
+  lock: 'M5 13a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM11 16a1 1 0 1 0 2 0a1 1 0 0 0-2 0M8 11V7a4 4 0 1 1 8 0v4',
   bell: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0',
   refresh: 'M3 12a9 9 0 0 1 15-6.7L21 8M21 12a9 9 0 0 1-15 6.7L3 16M21 3v5h-5M3 21v-5h5',
   // grid, not "…" dots: the tab-bar glyphs all span the full 24px box, and a
   // 4px-tall dots strip left a 12px optical gap to its label, reading as the
   // "More" tab sagging even with pixel-identical geometry (measured on-device)
-  more: 'M3.5 3.5h7v7h-7zM13.5 3.5h7v7h-7zM13.5 13.5h7v7h-7zM3.5 13.5h7v7h-7z',
+  more: 'M5.5 12h.01M12 12h.01M18.5 12h.01', // three round dots (drawn with a heavier stroke, see STROKE)
   home: 'M3 10.5 12 3l9 7.5M5 9.5V21h5v-6h4v6h5V9.5',
   plane: 'M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z',
   sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42',
   eye: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z',
   power: 'M18.36 6.64A9 9 0 1 1 5.64 6.64M12 2v10',
   key: 'M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4',
-  server: 'M2 4h20v7H2zM2 13h20v7H2zM6 8h.01M6 17h.01',
+  server: 'M3 7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zM3 15a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v2a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3zM7 8v.01M7 16v.01',
   info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01',
   // device types
   plug: 'M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z',
@@ -77,12 +78,15 @@ const PATHS = {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+// icons drawn with a non-default stroke width
+const STROKE = { more: '3.4' };
+
 export function icon(name, className = 'w-5 h-5') {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-width', STROKE[name] ?? '2');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('class', className);

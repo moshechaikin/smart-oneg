@@ -137,7 +137,18 @@ export class TimelineCompiler {
       }
       return sunsetCache.get(dateISO);
     };
-    const actions2 = applyAwayMode(actions, { awayMode: this.awayMode, zones: this.zones, tzid: this.tzid, clusters, sunsetMs });
+    // Simulated weekday evenings must never land on ANY Shabbos/Yom Tov in the
+    // range, including ones a caller left out of `clusters` (a one-date preview
+    // compiles a week around it but lists only that date's cluster).
+    const assurClusters = this.awayMode?.enabled && this.awayMode.start
+      // a day of margin each side: a Shabbos that starts Friday evening at the
+      // range's edge is listed under Saturday, just past it
+      ? this.calendar.clusters(this.#localDate(new Date(windowStartMs - 86400_000)), this.#localDate(new Date(windowEndMs + 86400_000)))
+      : clusters;
+    const actions2 = applyAwayMode(actions, {
+      awayMode: this.awayMode, zones: this.zones, tzid: this.tzid, clusters, assurClusters, sunsetMs,
+      rangeStartMs: windowStartMs, rangeEndMs: windowEndMs,
+    });
     if (actions2 !== actions) { actions.length = 0; for (const a of actions2) actions.push(a); }
 
     // An action governs expected-state only until its cluster ends: once

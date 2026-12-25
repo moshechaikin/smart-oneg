@@ -1,5 +1,5 @@
 import { api } from '../api.js';
-import { el, clear, mount, modal, levelBadge, fmtDateTime, fmtAwayWindow, pollWhileMounted, pageHeader, toast, fmtState, todayISO, localISO, variantLabel, select } from '../ui.js';
+import { el, clear, mount, modal, levelBadge, fmtDateTime, awayTag, pollWhileMounted, pageHeader, toast, fmtState, todayISO, localISO, variantLabel, select, groupedSelect, checkRow, fmtLocalDT } from '../ui.js';
 import { icon } from '../icons.js';
 import { timelineView, clusterDayLabels, guestPreviewNote, awayPreviewNote } from '../components/timeline.js';
 import { groupKeyForDayType, dayTypeLabel } from './schedules.js';
@@ -149,51 +149,161 @@ async function draw(container, firstLoad) {
   const awayActive = Boolean(health.away?.active);
   const awayScheduled = Boolean(health.away?.scheduled);
   const redrawModes = () => { draw.lastCompile = null; draw(container, true); };
+  // Guest and away mode run side by side. Only when both cover the SAME
+  // Shabbos/Yom Tov does the server refuse (409) and say which: ask, then
+  // retry with `replace` so the other mode is switched off.
+  const postMode = async (url, body, ask) => {
+    try {
+      return await api.post(url, body);
+    } catch (err) {
+      if (err.status !== 409 || !err.data?.conflict) throw err;
+      const ok = await new Promise((resolve) => {
+        let answered = false;
+        modal({
+          ...ask(err.data.label),
+          onConfirm: () => { answered = true; resolve(true); },
+          onClose: () => { if (!answered) resolve(false); },
+        });
+      });
+      return ok ? api.post(url, { ...body, replace: true }) : null;
+    }
+  };
 
-  // Away mode: pick a window (upcoming Shabbos / a Yom Tov / custom range) then enable
+  // Away mode setup: two independent questions, so no choice hides another.
+  //   1. How long: one Shabbos/Yom Tov, a date range, or until I turn it off.
+  //   2. Also light up the house on weeknights? (opt-in; most people run weekdays in Home
+  //      Assistant / HomeKit). On, it asks when you leave and get back.
+  // A live summary says exactly what will happen; one button turns it on.
   const openAwayModal = async () => {
     const { shabbosos = [], festivals = [] } = await api.get('/api/away-presets').catch(() => ({}));
-    const cFrom = el('input', { class: 'input', type: 'date', value: todayISO() });
-    const cTo = el('input', { class: 'input', type: 'date', value: todayISO() });
-    const yt = select([['', 'Choose a Yom Tov…'], ...festivals.map((f, i) => [String(i), f.label])], '',
-      (v) => { if (v !== '') { const f = festivals[Number(v)]; enable(f.from, f.to, f.label); } });
-    const enable = async (from, to, label) => {
-      try {
-        await api.post('/api/away-mode', { enabled: true, from, to, label });
-        document.getElementById('modal-root').replaceChildren();
-        toast(`Away mode set${label ? `, ${label}` : ''}. Your lights will simulate presence during ${to ? 'that' : 'every'} Shabbos/Yom Tov${to ? '' : ', until you turn it off'}.`, 'warn', { ms: 9000 });
-        window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away: { active: from <= new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10), scheduled: from > new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10), label: label ?? null, from, to } } }));
-        redrawModes();
-      } catch (err) { toast(err.message, 'error'); }
+    const presets = [...shabbosos, ...festivals];
+    const dayShift = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return localISO(d); };
+    const nowHM = () => new Date().toTimeString().slice(0, 5);
+    const short = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+
+    let mode = presets.length ? 'one' : 'dates'; // 'one' | 'dates' | 'open'
+    let presetIdx = 0;
+    const preset = () => presets[presetIdx];
+
+    // ── 1. how long ──
+    const presetSel = groupedSelect([
+      shabbosos.length && { label: 'Shabbos', options: shabbosos.map((p, i) => [String(i), p.label]) },
+      festivals.length && { label: 'Yom Tov', options: festivals.map((f, i) => [String(shabbosos.length + i), f.label]) },
+    ].filter(Boolean), '0', (v) => { presetIdx = Number(v); prefillTimes(); sync(); }, 'select w-full');
+    const cFrom = el('input', { class: 'input', type: 'date', value: todayISO(), oninput: () => { prefillTimes(); sync(); } });
+    const cTo = el('input', { class: 'input', type: 'date', value: dayShift(todayISO(), 7), oninput: () => { prefillTimes(); sync(); } });
+    const oFrom = el('input', { class: 'input !w-auto', type: 'date', value: todayISO(), oninput: () => { prefillTimes(); sync(); } });
+    const panels = {
+      one: el('div', {}, presetSel),
+      dates: el('div', { class: 'flex items-center gap-2 flex-wrap' }, cFrom, el('span', { class: 'text-stone-400' }, 'to'), cTo),
+      open: el('div', { class: 'flex items-center gap-2 flex-wrap' }, el('span', { class: 'text-stone-500 dark:text-stone-400' }, 'Starting'), oFrom),
     };
+    const MODES = [
+      ...(presets.length ? [['one', 'Shabbos / Yom Tov']] : []),
+      ['dates', 'Dates'],
+      ['open', 'Until I turn it off'],
+    ];
+    const segBtns = MODES.map(([m, label]) => el('button', {
+      type: 'button', 'aria-pressed': 'false',
+      class: 'rounded-full px-2 py-1.5 text-[13.5px] font-medium leading-tight transition-colors text-stone-600 dark:text-stone-300 aria-pressed:bg-white aria-pressed:text-stone-900 aria-pressed:shadow-sm dark:aria-pressed:bg-stone-700 dark:aria-pressed:text-white',
+      onclick: () => { mode = m; prefillTimes(); sync(); },
+    }, label));
+    const seg = el('div', { class: `grid ${MODES.length === 3 ? "grid-cols-3" : "grid-cols-2"} gap-1 rounded-full bg-stone-100 dark:bg-white/[0.06] p-1`, role: 'group', 'aria-label': 'How long' }, segBtns);
+
+    // ── 2. weekday evenings (opt-in) ──
+    const xStart = el('input', { class: 'input !w-auto', type: 'datetime-local', 'aria-label': 'Leaving', oninput: () => sync() });
+    const xEnd = el('input', { class: 'input !w-auto', type: 'datetime-local', 'aria-label': 'Back', oninput: () => sync() });
+    const backLabel = el('span', { class: 'label !mb-0' }, 'Back');
+    const timesRow = el('div', { class: 'grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 ml-8' },
+      el('span', { class: 'label !mb-0' }, 'Leaving'), xStart, backLabel, xEnd);
+    const weekdays = checkRow('Also light up the house on weeknights', {
+      hint: 'While you\'re away, a few lights turn on, dimmed, around sunset each weeknight, a different mix of rooms every night, and go off by bedtime, so the house looks lived-in all week. Lights that are already on, like ones another automation runs, are never touched. Leave this off to only run your lights on Shabbos and Yom Tov.',
+      onchange: () => { prefillTimes(); sync(); },
+    });
+    // leave/back follow whatever "how long" says; the user can adjust them after
+    const prefillTimes = () => {
+      if (mode === 'one' && preset()) {
+        xStart.value = `${dayShift(preset().from, -1)}T09:00`;
+        xEnd.value = `${dayShift(preset().to ?? preset().from, 1)}T22:00`;
+      } else if (mode === 'dates') {
+        xStart.value = `${cFrom.value}T${cFrom.value === todayISO() ? nowHM() : '09:00'}`;
+        xEnd.value = `${cTo.value}T22:00`;
+      } else {
+        xStart.value = `${oFrom.value}T${oFrom.value === todayISO() ? nowHM() : '09:00'}`;
+      }
+    };
+
+    // ── summary: what will actually happen ──
+    const summary = el('div', { class: 'rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/30 px-3.5 py-3 text-[14px] text-indigo-950 dark:text-indigo-100' });
+    // returns the request, or an error string when the form isn't valid yet
+    const plan = () => {
+      if (weekdays.input.checked) {
+        if (!xStart.value) return 'Pick when you leave.';
+        if (mode !== 'open' && (!xEnd.value || xEnd.value <= xStart.value)) return 'Pick when you get back, after you leave.';
+        return { start: xStart.value, end: mode === 'open' ? null : xEnd.value, label: mode === 'one' ? preset()?.label ?? null : null };
+      }
+      if (mode === 'one') return preset() ? { from: preset().from, to: preset().to, label: preset().label } : 'Pick a Shabbos or Yom Tov.';
+      if (mode === 'dates') return cFrom.value && cTo.value && cFrom.value <= cTo.value ? { from: cFrom.value, to: cTo.value, label: null } : 'Pick a start date and an end date, in that order.';
+      return oFrom.value ? { from: oFrom.value, to: null, label: null } : 'Pick a start date.';
+    };
+    const sync = () => {
+      const wk = weekdays.input.checked;
+      segBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(MODES[k][0] === mode)));
+      for (const [m, node] of Object.entries(panels)) {
+        // with weekday evenings on, the leave/back times replace plain dates
+        node.classList.toggle('hidden', m !== mode || (wk && m !== 'one'));
+      }
+      timesRow.classList.toggle('hidden', !wk);
+      backLabel.classList.toggle('hidden', mode === 'open');
+      xEnd.classList.toggle('hidden', mode === 'open');
+      const p = plan();
+      if (typeof p === 'string') { summary.textContent = p; return; }
+      summary.textContent = p.start
+        ? `From ${fmtLocalDT(p.start)}${p.end ? ` to ${fmtLocalDT(p.end)}` : ' on, until you turn it off'}. Shabbos and Yom Tov run your schedule, randomized. On the evenings in between, rooms around the house turn on, dimmed, as it gets dark, and go off by bedtime.${p.end ? ' When you get back, the lights away mode turned on go off and it turns itself off. Anything you switch on or change yourself is left alone.' : ' Turning it off turns off the lights it turned on, except ones you changed yourself.'}`
+        : mode === 'one'
+          ? `${p.label}, from candle lighting to havdalah. Lights go off after havdalah, and away mode turns itself off.`
+          : p.to
+            ? `Every Shabbos and Yom Tov from ${short(p.from)} to ${short(p.to)}. Weekdays are left alone. Away mode turns itself off after the last one.`
+            : `Every Shabbos and Yom Tov from ${short(p.from)} on. Weekdays are left alone. It keeps running until you turn it off.`;
+    };
+
+    const enable = async () => {
+      const p = plan();
+      if (typeof p === 'string') { toast(p, 'warn'); return false; }
+      const { from, to, label, start, end } = p;
+      try {
+        const res = await postMode('/api/away-mode', start ? { enabled: true, start, end, label } : { enabled: true, from, to, label }, (l) => ({
+          title: 'Turn off guest mode?',
+          body: el('p', { class: 'text-[15px]' }, `Guest mode is on for ${l}, and this away window covers it too. Away mode makes the house look lived-in while it's empty, so turning it on turns guest mode off.`),
+          confirmText: 'Turn on away mode',
+        }));
+        if (!res) return false; // kept guest mode
+        const f = start ? start.slice(0, 10) : from;
+        const t = start ? (end ? end.slice(0, 10) : null) : to;
+        // short and to the point: the summary already said what will happen
+        const when = awayTag({ label: label ?? null, from: f, to: t, start: start ?? null, end: end ?? null });
+        toast(`Away mode is set${when ? `: ${when}` : ''}.${res.guestOff ? ' Guest mode is now off.' : ''}`, 'success', { ms: 5000 });
+        const in7 = localISO(new Date(Date.now() + 7 * 86400_000));
+        window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away: {
+          active: f <= in7, scheduled: f > in7, label: label ?? null, from: f, to: t, start: start ?? null, end: end ?? null,
+        } } }));
+        redrawModes();
+        return true;
+      } catch (err) { toast(err.message, 'error'); return false; }
+    };
+
+    prefillTimes();
+    sync();
     modal({
       title: 'Away for Shabbos / Yom Tov?',
       body: el('div', { class: 'space-y-4 text-[15px] -mt-2' },
-        el('p', { class: 'hint' }, 'Your lights will run a presence-simulated version of your own schedule, jittered times, lights kept on longer in the evening but only briefly during the day, some rooms varying night to night, so the house looks lived-in. It only ever runs during Shabbos/Yom Tov (candle lighting → havdalah), never on Chol Hamoed or weekdays.'),
-        shabbosos.length ? el('div', {},
-          el('div', { class: 'label' }, 'An upcoming Shabbos'),
-          el('div', { class: 'flex flex-wrap gap-2' },
-            shabbosos.map((p) => el('button', { class: 'btn-secondary btn-sm', onclick: () => enable(p.from, p.to, p.label) }, p.label)))) : null,
-        festivals.length ? el('div', {}, el('div', { class: 'label' }, 'Or a Yom Tov (this year)'), yt) : null,
-        // Open-ended: a vacation home, where there's no known return date.
-        // Nothing expires it — only turning away mode off ends it.
-        el('div', {},
-          el('div', { class: 'label' }, 'Or with no end date'),
-          el('button', {
-            class: 'btn-secondary btn-sm', onclick: () => enable(todayISO(), null, null),
-          }, icon('plane', 'w-4 h-4'), 'Until I turn it off'),
-          el('div', { class: 'hint mt-1.5' }, 'For a vacation home: presence simulation runs every Shabbos and Yom Tov from today on, until you turn it off.')),
-        // Own bordered card: every other option here acts on a single click and
-        // closes the modal, so this one — pick two dates, THEN press Turn on —
-        // needs to read as a separate little form, not a third row of choices.
-        el('div', { class: 'card !p-4' },
-          el('div', { class: 'label' }, 'Or a custom date range'),
-          el('div', { class: 'flex items-center gap-2 flex-wrap' },
-            cFrom, el('span', { class: 'text-stone-400' }, '→'), cTo,
-            el('button', { class: 'btn btn-sm', onclick: () => {
-              if (cFrom.value && cTo.value && cFrom.value <= cTo.value) enable(cFrom.value, cTo.value, null);
-              else toast('Pick a valid date range', 'warn');
-            } }, 'Turn on')))),
+        el('p', { class: 'hint' }, 'Your lights run a randomized version of your own schedule: times shifted a little, evenings kept lit, days only briefly, so the house looks lived-in. Lights go off after havdalah.'),
+        el('div', { class: 'space-y-2.5' }, el('div', { class: 'label' }, 'How long are you away?'), seg, ...Object.values(panels)),
+        el('div', {}, weekdays.node, timesRow),
+        summary),
+      confirmText: 'Turn on away mode',
+      onConfirm: enable,
+      stickyFooter: true,
       dismissable: true,
     });
   };
@@ -251,13 +361,21 @@ async function draw(container, firstLoad) {
           class: `${guestOn ? 'btn' : 'btn-secondary'} btn-sm w-full sm:w-auto sm:self-start`,
           onclick: async () => {
             try {
-              const res = await api.post('/api/guest-mode', { enabled: !guestOn });
+              const res = await postMode('/api/guest-mode', { enabled: !guestOn }, (l) => ({
+                title: 'Turn off away mode?',
+                body: el('p', { class: 'text-[15px]' }, `Away mode covers ${l}, the Shabbos/Yom Tov guest mode is for. Guest mode means people are home, so turning it on turns away mode off.`),
+                confirmText: 'Turn on guest mode',
+              }));
+              if (!res) return; // kept away mode
               toast(!guestOn
                 ? (res.cluster
                   ? `Guest mode ON for ${res.cluster.label}, turns off automatically after havdalah (${fmtDateTime(res.cluster.endsAt)}).`
                   : 'Guest mode ON, guest rules override the regular schedule for the devices they name.')
+                  + (res.awayOff ? ' Away mode is now off.' : '')
                 : 'Guest mode off, back to the regular schedules for everything.',
               !guestOn ? 'warn' : 'info', { ms: 9000 });
+              // the server turned away off too: drop its banner right away
+              if (res.awayOff) window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away: { active: false, scheduled: false } } }));
               redrawModes();
             } catch (err) { toast(err.message, 'error'); }
           },
@@ -273,11 +391,11 @@ async function draw(container, firstLoad) {
         }, icon('calendar', 'w-4 h-4 shrink-0'),
           // preset labels already embed the date (e.g. "Shabbos · Oct 10"); only
           // fall back to the raw range for a custom window, so it never doubles up
-          settings.awayMode.label || fmtAwayWindow(settings.awayMode.from, settings.awayMode.to)),
+          awayTag(settings.awayMode)),
         el('div', { class: 'hint flex-1' }, awayActive
-          ? `Simulating presence, evenings kept lit longer, brief during the day. ${settings.awayMode?.to ? 'Turns off automatically after the window.' : 'Runs until you turn it off.'}`
+          ? `Simulating presence${settings.awayMode?.start ? ' on Shabbos/Yom Tov and the evenings around it' : ''}, evenings kept lit longer, brief during the day. ${settings.awayMode?.to ? 'Lights go off and away mode turns off automatically when the window ends.' : 'Runs until you turn it off.'}`
           : awayScheduled
-            ? 'Scheduled, it kicks in automatically as the window nears.'
+            ? 'Scheduled. Your lights run as usual until then, and away mode starts on its own.'
             : 'Away for Shabbos/Yom Tov? Make your lights look lived-in (a randomized version of your own schedule).'),
         el('button', {
           class: `${awayEnabled ? 'btn' : 'btn-secondary'} btn-sm w-full sm:w-auto sm:self-start`,

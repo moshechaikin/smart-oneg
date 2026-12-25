@@ -1,5 +1,5 @@
 import { api, onUnauthorized } from './api.js';
-import { el, clear, mount, modal, toast, testModeSteps, navGuard, fmtAwayWindow } from './ui.js';
+import { el, clear, mount, modal, toast, testModeSteps, navGuard, awayTag, notesSummary } from './ui.js';
 import { icon } from './icons.js';
 import { dashboardPage } from './pages/dashboard.js';
 import { calendarPage } from './pages/calendar.js';
@@ -152,8 +152,9 @@ function aboutModal() {
           el('div', { class: 'text-[15px] mt-0.5' }, link('https://smartoneg.com', 'smartoneg.com')))),
       healthCache?.update?.updateAvailable && el('div', { class: 'rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 p-3.5 text-[15px]' },
         el('div', { class: 'font-semibold flex items-center gap-2 text-emerald-700 dark:text-emerald-300' }, icon('download', 'w-4.5 h-4.5'), `Update available, ${healthCache.update.latest}`),
-        healthCache.update.notes && el('div', { class: 'hint mt-1 whitespace-pre-wrap' }, healthCache.update.notes),
-        el('a', { href: '#/settings', class: 'btn-secondary btn-sm mt-2 inline-flex', onclick: () => { localStorage.setItem('settings-tab', 'system'); document.getElementById('modal-root').replaceChildren(); } }, 'Go to Settings to update')),
+        // Gist only — the full notes render in Settings → System, one click away.
+        healthCache.update.notes && el('div', { class: 'hint mt-1' }, notesSummary(healthCache.update.notes)),
+        el('a', { href: '#/settings', class: 'btn-secondary btn-sm mt-2 inline-flex', onclick: () => { localStorage.setItem('settings-tab', 'system'); document.getElementById('modal-root').replaceChildren(); } }, 'See what’s new and update')),
       el('div', { class: 'flex flex-wrap gap-2.5' },
         linkBtn('https://github.com/moshechaikin/smart-oneg', 'github', 'GitHub'),
         linkBtn('https://smartoneg.com/docs', 'book', 'Docs')),
@@ -223,10 +224,12 @@ function awayBanner() {
   // (e.g. "Shabbos · Oct 10"), so use the label when present and only fall back
   // to the raw date range for a custom window that has no label — otherwise the
   // date would appear twice ("Shabbos · Oct 10 · Oct 10").
-  const tag = away.label || fmtAwayWindow(away.from, away.to);
+  const tag = awayTag(away);
   const text = away.active
-    ? `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence during Shabbos/Yom Tov (evenings longer, brief by day).`
-    : `Away mode scheduled${tag ? ` · ${tag}` : ''}, it starts automatically as the window nears.`;
+    ? (away.start
+      ? `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence, Shabbos/Yom Tov and the evenings around it.`
+      : `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence during Shabbos/Yom Tov (evenings longer, brief by day).`)
+    : `Away mode scheduled${tag ? ` · ${tag}` : ''}. It starts on its own.`;
   return el('div', { 'data-banner': true, class: `banner-enter sticky top-0 z-40 text-white flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow ${away.active ? 'bg-indigo-600' : 'bg-indigo-500'}` },
     icon('plane', 'w-4.5 h-4.5 shrink-0'),
     el('span', { class: 'flex-1 min-w-0 truncate' }, text),
