@@ -205,8 +205,8 @@ export function buildMessage(event, p) {
     case 'guest-mode-on':
       return { title: 'Guest mode turned on', tags: 'house', accent: AMBER,
         body: p.label
-          ? `Guest mode is on for ${p.label}. Guest rules override the regular schedule for the devices they name; it turns off automatically after havdalah${p.endsHuman ? ` (${p.endsHuman})` : ''}.`
-          : 'Guest mode is on, guest rules override the regular schedule for the devices they name.' };
+          ? `Guest mode is on for ${p.label}. Guest rules override the regular schedule for the devices they name; it turns off automatically after havdalah${p.endsHuman ? ` (${p.endsHuman})` : ''}.${p.awayOff ? ' Away mode was set for the same Shabbos/Yom Tov, so it is now off.' : ''}`
+          : `Guest mode is on, guest rules override the regular schedule for the devices they name.${p.awayOff ? ' Away mode was set for the same Shabbos/Yom Tov, so it is now off.' : ''}` };
     case 'guest-mode-off':
       return { title: 'Guest mode turned off', tags: 'house', accent: GREEN,
         body: 'The Shabbos/Yom Tov it was enabled for has ended, so guest mode automatically switched off. Schedules are back to normal.' };
@@ -218,13 +218,25 @@ export function buildMessage(event, p) {
       // fall back to the raw range for a custom window, collapsing a single-day
       // window to one date — so it never doubles up (matches the Dashboard card).
       const range = p.from && p.to ? (p.from === p.to ? p.from : `${p.from} → ${p.to}`) : null;
-      const whenText = p.label ? ` for ${p.label}` : (range ? ` (${range})` : '');
-      return { title: '🏠 Away mode is on', tags: 'house', accent: AMBER,
-        body: `Away mode is on${whenText}. Your lights will run a presence-simulated version of your schedule during Shabbos/Yom Tov, jittered, with shorter lit periods so the house looks lived-in. It turns off automatically after the window.` };
+      // explicit leave/return times are spelled out below, so no date range here too
+      const whenText = p.label ? ` for ${p.label}`
+        : p.startHuman ? ''
+        : range ? ` (${range})`
+        : p.from ? `, starting ${p.from}` : '';
+      // opt-in explicit times: weeknight evenings are lit too
+      const sim = 'Your lights will run a randomized version of your own schedule on Shabbos and Yom Tov, and on the weeknights in between a few lights turn on, dimmed, around sunset and go off by bedtime, so the house looks lived-in.';
+      const handsOff = 'Any light you switch on or change yourself is left alone.';
+      const body = (p.startHuman && !p.endHuman
+        ? `Away mode is on, from ${p.startHuman} until you turn it off. ${sim} Turning it off turns off the lights it turned on. ${handsOff}`
+        : p.startHuman
+        ? `Away mode is on${whenText}, from ${p.startHuman} until ${p.endHuman}. ${sim} When you get back, the lights away mode turned on go off and it switches itself off. ${handsOff}`
+        : `Away mode is on${whenText}. Your lights will run a randomized version of your own schedule on Shabbos and Yom Tov (times shifted a little, evenings kept lit, days only briefly) so the house looks lived-in. Weekdays are left alone. ${p.to ? 'Lights turn off after havdalah, and away mode switches itself off after the last Shabbos/Yom Tov.' : 'It runs until you turn it off.'}`)
+        + (p.guestOff ? ' Guest mode was on for the same Shabbos/Yom Tov, so it is now off.' : '');
+      return { title: '🏠 Away mode is on', tags: 'house', accent: AMBER, body };
     }
     case 'away-mode-off':
       return { title: 'Away mode turned off', tags: 'house', accent: GREEN,
-        body: 'The away window has passed, so away mode automatically switched off. Schedules are back to normal.' };
+        body: 'Your away window has ended, so away mode switched itself off and the lights it turned on are off (any you switched on or changed yourself were left alone). Schedules are back to normal.' };
     case 'test-mode-auto-exit':
       return { title: 'Test mode auto-exited', tags: 'warning', accent: AMBER,
         body: 'A real Shabbos/Yom Tov schedule has come into effect, so test mode turned itself off and handed control to your real schedule.' };

@@ -1,7 +1,7 @@
 /* Service worker: network-first for the app shell + code (so updates appear
    immediately, with the cache as an offline fallback), network-only for the
    API, plus web-push notification display. */
-const CACHE = 'smartoneg-v5'; // bumped: boot splash + precache its logo
+const CACHE = 'smartoneg-v6'; // bumped: glass look (new app.css)
 const SHELL = ['/', '/index.html', '/css/app.css', '/manifest.webmanifest', '/icons/icon.svg', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {

@@ -1,5 +1,5 @@
 import { api, onUnauthorized } from './api.js';
-import { el, clear, mount, modal, toast, testModeSteps, navGuard, fmtAwayWindow, notesSummary } from './ui.js';
+import { el, clear, mount, modal, toast, testModeSteps, navGuard, awayTag, notesSummary } from './ui.js';
 import { icon } from './icons.js';
 import { dashboardPage } from './pages/dashboard.js';
 import { calendarPage } from './pages/calendar.js';
@@ -224,10 +224,12 @@ function awayBanner() {
   // (e.g. "Shabbos · Oct 10"), so use the label when present and only fall back
   // to the raw date range for a custom window that has no label — otherwise the
   // date would appear twice ("Shabbos · Oct 10 · Oct 10").
-  const tag = away.label || fmtAwayWindow(away.from, away.to);
+  const tag = awayTag(away);
   const text = away.active
-    ? `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence during Shabbos/Yom Tov (evenings longer, brief by day).`
-    : `Away mode scheduled${tag ? ` · ${tag}` : ''}, it starts automatically as the window nears.`;
+    ? (away.start
+      ? `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence, Shabbos/Yom Tov and the evenings around it.`
+      : `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence during Shabbos/Yom Tov (evenings longer, brief by day).`)
+    : `Away mode scheduled${tag ? ` · ${tag}` : ''}. It starts on its own.`;
   return el('div', { 'data-banner': true, class: `banner-enter sticky top-0 z-40 text-white flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow ${away.active ? 'bg-indigo-600' : 'bg-indigo-500'}` },
     icon('plane', 'w-4.5 h-4.5 shrink-0'),
     el('span', { class: 'flex-1 min-w-0 truncate' }, text),

@@ -85,7 +85,8 @@ export function omerSheet(cal, fromISO = new Date().toISOString().slice(0, 10)) 
   // two columns of 25 / 24 nights
   const gap = 16; const colW = (PW - gap) / 2;
   const cols = [M, M + colW + gap];
-  const bottomY = 792 - 52; // leave room for the harachaman line
+  // leave room for the footer: harachaman line, then the dates note, then the nod
+  const bottomY = 792 - 70;
   const rowH = (bottomY - topY) / 25;
 
   for (let i = 0; i < days.length; i++) {
@@ -114,10 +115,10 @@ export function omerSheet(cal, fromISO = new Date().toISOString().slice(0, 10)) 
 
   // the traditional closing line, centered along the bottom
   doc.font(HEB_BOLD).fontSize(12.5).fillColor('#111827')
-    .text(heb(HARACHAMAN), M, 792 - 44, { width: PW, align: 'center', lineBreak: false });
+    .text(heb(HARACHAMAN), M, 792 - 62, { width: PW, align: 'center', lineBreak: false });
   doc.font('Helvetica-Oblique').fontSize(6.8).fillColor('#9ca3af').text(
     `Dates computed with @hebcal/core for ${cal.location.city || 'your location'}. Count after tzeis; if you missed a full night, continue without the beracha.`,
-    36, 792 - 46, { width: 612 - 72, align: 'center', lineBreak: false },
+    36, 792 - 43, { width: 612 - 72, align: 'center', lineBreak: false },
   );
   smartonegNod(doc);
   doc.end();

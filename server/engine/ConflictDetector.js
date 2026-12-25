@@ -38,6 +38,9 @@ export class ConflictDetector {
     const byZone = new Map();
     for (const a of allActions) {
       if (a.type !== 'setLevel') continue;
+      // away mode's own closing all-offs and simulated evenings aren't rules
+      // the user wrote, so they can't "fight" one; nothing to fix there
+      if (a.source?.away) continue;
       if (!byZone.has(a.zone)) byZone.set(a.zone, []);
       byZone.get(a.zone).push(a);
     }

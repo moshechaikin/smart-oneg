@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import request from 'supertest';
+import { DateTime } from 'luxon';
 import { MockBridge } from '../../server/lutron/MockBridge.js';
 import { LutronClient } from '../../server/lutron/LutronClient.js';
 import { ZoneStateTracker } from '../../server/safety/ZoneStateTracker.js';
@@ -376,6 +377,174 @@ describe('API', () => {
       expect(configStore.get().awayMode).toMatchObject({ enabled: false, from: null, to: null });
       const h = await agent.get('/api/health').expect(200);
       expect(h.body.away).toMatchObject({ active: false, scheduled: false });
+    });
+  });
+
+  // Opt-in explicit times: away mode extended into the days around Shabbos.
+  describe('away mode with explicit start/end times', () => {
+    const TZ = 'America/New_York';
+    const setup = () => {
+      configStore.update({
+        location: { zip: '10952', lat: 41.1126, lng: -74.0736, city: 'Monsey', state: 'NY', tzid: TZ, il: false, elevation: 0 },
+        setupComplete: true,
+      });
+      const tok = configStore.get().failover.syncToken;
+      return {
+        post: (url) => request(app).post(url).set('Authorization', `Bearer ${tok}`),
+        get: (url) => request(app).get(url).set('Authorization', `Bearer ${tok}`),
+      };
+    };
+    const local = (dt) => dt.setZone(TZ).toFormat("yyyy-MM-dd'T'HH:mm");
+    const now = () => DateTime.now().setZone(TZ);
+
+    it('stores the window and derives from/to from it', async () => {
+      const agent = setup();
+      const start = local(now().plus({ days: 1 })); const end = local(now().plus({ days: 4 }));
+      const res = await agent.post('/api/away-mode').send({ enabled: true, start, end, label: 'Trip' }).expect(200);
+      expect(res.body).toMatchObject({ enabled: true, start, end, from: start.slice(0, 10), to: end.slice(0, 10) });
+      expect(configStore.get().awayMode).toMatchObject({ enabled: true, start, end });
+      const h = await agent.get('/api/health').expect(200);
+      expect(h.body.away).toMatchObject({ active: true, start, end });
+    });
+
+    it('rejects a partial, backwards, malformed or already-ended window', async () => {
+      const agent = setup();
+      const t = local(now().plus({ days: 1 }));
+      await agent.post('/api/away-mode').send({ enabled: true, end: t }).expect(400); // a return time with no leave time
+      await agent.post('/api/away-mode').send({ enabled: true, start: t, end: local(now()) }).expect(400);
+      await agent.post('/api/away-mode').send({ enabled: true, start: 'friday', end: t }).expect(400);
+      await agent.post('/api/away-mode').send({ enabled: true, start: local(now().minus({ days: 3 })), end: local(now().minus({ days: 1 })) }).expect(400);
+      expect(configStore.get().awayMode.enabled).toBe(false);
+    });
+
+    it('a Shabbos-only window stays the default (no start/end stored)', async () => {
+      const agent = setup();
+      const d = now().plus({ days: 2 }).toISODate();
+      await agent.post('/api/away-mode').send({ enabled: true, from: d, to: d }).expect(200);
+      expect(configStore.get().awayMode).toMatchObject({ start: null, end: null });
+    });
+
+    it('expires after its end, not before (grace for the closing all-off)', () => {
+      setup();
+      const set = (endDt) => configStore.update({ awayMode: {
+        enabled: true, from: endDt.minus({ days: 2 }).toISODate(), to: endDt.toISODate(),
+        start: local(endDt.minus({ days: 2 })), end: local(endDt), label: null,
+      } });
+      set(now().minus({ minutes: 10 }));
+      scheduler.recompile();
+      expect(configStore.get().awayMode.enabled).toBe(true); // still inside the grace
+      set(now().minus({ minutes: 45 }));
+      scheduler.recompile();
+      expect(configStore.get().awayMode).toMatchObject({ enabled: false, start: null, end: null });
+    });
+
+    it('switches itself off on time, without anyone opening the app', async () => {
+      setup();
+      const sent = [];
+      scheduler.notifier = { send: (k) => { sent.push(k); } };
+      const end = now().plus({ minutes: 2 });
+      configStore.update({ awayMode: {
+        enabled: true, from: end.minus({ days: 1 }).toISODate(), to: end.toISODate(),
+        start: local(end.minus({ days: 1 })), end: local(end), label: null,
+      } });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      scheduler.recompile(); // arms the expiry timer
+      expect(configStore.get().awayMode.enabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(40 * 60_000); // no request, no cron: only the timer
+      expect(configStore.get().awayMode.enabled).toBe(false);
+      expect(sent).toContain('away-mode-off');
+    });
+
+    it('guest mode also switches itself off at havdalah, without anyone opening the app', async () => {
+      setup();
+      const sent = [];
+      scheduler.notifier = { send: (k) => { sent.push(k); } };
+      configStore.update({ guestMode: { enabled: true, until: now().plus({ minutes: 2 }).toUTC().toISO() } });
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      scheduler.recompile(); // arms the expiry timer
+      expect(configStore.get().guestMode.enabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(5 * 60_000); // no request, no cron: only the timer
+      expect(configStore.get().guestMode).toMatchObject({ enabled: false, until: null });
+      expect(sent).toContain('guest-mode-off');
+    });
+  });
+  describe('away mode with a leave time and no return', () => {
+    it('stores an open-ended window that never expires on its own', async () => {
+      configStore.update({
+        location: { zip: '10952', lat: 41.1126, lng: -74.0736, city: 'Monsey', state: 'NY', tzid: 'America/New_York', il: false, elevation: 0 },
+        setupComplete: true,
+      });
+      const tok = configStore.get().failover.syncToken;
+      const post = (url) => request(app).post(url).set('Authorization', `Bearer ${tok}`);
+      await post('/api/guest-mode').send({ enabled: false }).expect(200);
+      const start = DateTime.now().setZone('America/New_York').plus({ days: 1 }).toFormat("yyyy-MM-dd'T'HH:mm");
+      const res = await post('/api/away-mode').send({ enabled: true, start, end: null }).expect(200);
+      expect(res.body).toMatchObject({ enabled: true, start, end: null, to: null, from: start.slice(0, 10) });
+      expect(configStore.get().awayMode).toMatchObject({ enabled: true, start, end: null, to: null });
+      const h = await request(app).get('/api/health').set('Authorization', `Bearer ${tok}`).expect(200);
+      expect(h.body.away).toMatchObject({ active: true, start, end: null, to: null });
+      await post('/api/away-mode').send({ enabled: true, start: 'soon', end: null }).expect(400);
+      await post('/api/away-mode').send({ enabled: false }).expect(200);
+    });
+  });
+
+  describe('guest and away mode side by side', () => {
+    const setup = async () => {
+      configStore.update({
+        location: { zip: '10952', lat: 41.1126, lng: -74.0736, city: 'Monsey', state: 'NY', tzid: 'America/New_York', il: false, elevation: 0 },
+        setupComplete: true,
+      });
+      const tok = configStore.get().failover.syncToken;
+      const agent = {
+        post: (url) => request(app).post(url).set('Authorization', `Bearer ${tok}`),
+      };
+      await agent.post('/api/guest-mode').send({ enabled: false }).expect(200);
+      await agent.post('/api/away-mode').send({ enabled: false }).expect(200);
+      return agent;
+    };
+    const inDays = (n) => DateTime.now().setZone('America/New_York').plus({ days: n }).toISODate();
+
+    it('keeps guest mode on when away mode is for a later week', async () => {
+      const agent = await setup();
+      await agent.post('/api/guest-mode').send({ enabled: true }).expect(200);
+      const res = await agent.post('/api/away-mode').send({ enabled: true, from: inDays(30), to: inDays(33) }).expect(200);
+      expect(res.body.guestOff).toBe(false);
+      expect(configStore.get().guestMode.enabled).toBe(true);
+      expect(configStore.get().awayMode.enabled).toBe(true);
+    });
+
+    it('keeps a later away window on when guest mode is turned on', async () => {
+      const agent = await setup();
+      await agent.post('/api/away-mode').send({ enabled: true, from: inDays(30), to: inDays(33) }).expect(200);
+      const res = await agent.post('/api/guest-mode').send({ enabled: true }).expect(200);
+      expect(res.body.awayOff).toBe(false);
+      expect(configStore.get().awayMode).toMatchObject({ enabled: true, from: inDays(30) });
+    });
+
+    it('asks (409) before away mode replaces guest mode on the same Shabbos', async () => {
+      const agent = await setup();
+      const g = await agent.post('/api/guest-mode').send({ enabled: true }).expect(200);
+      const clash = await agent.post('/api/away-mode').send({ enabled: true, from: inDays(0), to: null }).expect(409);
+      expect(clash.body).toMatchObject({ conflict: 'guest', label: g.body.cluster.label });
+      expect(configStore.get().guestMode.enabled).toBe(true);
+      expect(configStore.get().awayMode.enabled).toBe(false);
+      const res = await agent.post('/api/away-mode').send({ enabled: true, from: inDays(0), to: null, replace: true }).expect(200);
+      expect(res.body.guestOff).toBe(true);
+      expect(configStore.get().guestMode.enabled).toBe(false);
+      expect(configStore.get().awayMode.enabled).toBe(true);
+    });
+
+    it('asks (409) before guest mode replaces away mode on the same Shabbos', async () => {
+      const agent = await setup();
+      await agent.post('/api/away-mode').send({ enabled: true, from: inDays(0), to: null }).expect(200);
+      const clash = await agent.post('/api/guest-mode').send({ enabled: true }).expect(409);
+      expect(clash.body.conflict).toBe('away');
+      expect(configStore.get().awayMode.enabled).toBe(true);
+      expect(configStore.get().guestMode.enabled).toBe(false);
+      const res = await agent.post('/api/guest-mode').send({ enabled: true, replace: true }).expect(200);
+      expect(res.body.awayOff).toBe(true);
+      expect(configStore.get().awayMode.enabled).toBe(false);
+      expect(configStore.get().guestMode.enabled).toBe(true);
     });
   });
 });

@@ -464,3 +464,185 @@ details[open] > *:not(summary) { animation: page-enter 0.22s ease-out; }
   .week-strip [class~="break-words"] { font-size: 8px; line-height: 1.1; overflow-wrap: normal; }
   .week-strip > div { padding-left: 0.2rem; padding-right: 0.15rem; min-height: 3rem; }
 }
+
+/* ───────────────────────────────────────────────────────────────────────
+   Glass look: frosted cards on a flat ground (no gradients), pill controls,
+   an edge-to-edge sidebar, a floating glass tab bar on phones, solid modals
+   and popovers, and the timeline's dots and rail lit warmly. Kept outside
+   any @layer on purpose so it wins over the utilities, like an override
+   sheet loaded last.
+   ─────────────────────────────────────────────────────────────────────── */
+:root {
+  --gl-bg: #f8f6f3;
+  /* light mode: cards are plain white (the user found frosted white too pale) */
+  --gl-card: #ffffff;
+  --gl-card-solid: #ffffff;
+  --gl-line: rgb(28 25 23 / .08);
+  --gl-hi: rgb(255 255 255 / .85);
+  --gl-ctl: rgb(255 255 255 / .7);
+  --gl-ctl-line: rgb(28 25 23 / .12);
+  --gl-well: rgb(28 25 23 / .035);
+  --gl-shadow: 0 1px 2px rgb(28 25 23 / .04), 0 10px 30px -14px rgb(28 25 23 / .18);
+  --gl-blur: saturate(1.6) blur(22px);
+  --gl-accent-tint: rgb(245 158 11 / .14);
+  --gl-rail: rgb(217 119 6 / .28);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --gl-bg: #0e0c0b;
+    --gl-card: rgb(41 37 36 / .52);
+    --gl-card-solid: #1b1817;
+    --gl-line: rgb(255 255 255 / .07);
+    --gl-hi: rgb(255 255 255 / .07);
+    --gl-ctl: rgb(255 255 255 / .05);
+    --gl-ctl-line: rgb(255 255 255 / .1);
+    --gl-well: rgb(255 255 255 / .04);
+    --gl-shadow: 0 1px 2px rgb(0 0 0 / .3), 0 14px 40px -18px rgb(0 0 0 / .7);
+    --gl-accent-tint: rgb(251 191 36 / .13);
+    --gl-rail: rgb(251 191 36 / .22);
+  }
+}
+
+/* ground: one flat colour, no gradients */
+:root body { background: var(--gl-bg); }
+:root #app.min-h-screen, :root #app > div:not([data-banner]) { background: transparent !important; }
+
+/* ── surfaces ── */
+:root .card {
+  background: var(--gl-card) !important;
+  -webkit-backdrop-filter: var(--gl-blur); backdrop-filter: var(--gl-blur);
+  border: 1px solid var(--gl-line) !important;
+  border-radius: 22px;
+  /* the ring vars keep the app's glow rings (guest ON, away ON, the featured holiday) */
+  box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), inset 0 1px 0 var(--gl-hi), var(--gl-shadow);
+}
+:root .card .card { box-shadow: inset 0 1px 0 var(--gl-hi); }
+/* nested tinted panels (stone-50 / stone-800 wells) read as frosted wells */
+:root .card [class*="bg-stone-50"], :root .card [class*="dark:bg-stone-800/50"] {
+  background: var(--gl-well) !important; border-color: var(--gl-line) !important;
+}
+
+/* ── controls ── */
+:root .btn, :root .btn-secondary, :root .btn-danger, :root .btn-ghost { border-radius: 999px; }
+:root .btn { box-shadow: inset 0 1px 0 rgb(255 255 255 / .28), 0 4px 14px -6px rgb(217 119 6 / .6); }
+:root .btn-secondary {
+  background: var(--gl-ctl) !important; border-color: var(--gl-ctl-line) !important;
+  -webkit-backdrop-filter: var(--gl-blur); backdrop-filter: var(--gl-blur);
+  box-shadow: inset 0 1px 0 var(--gl-hi);
+}
+:root .btn-secondary:hover { background: var(--gl-accent-tint) !important; }
+:root .icon-btn { border-radius: 999px; }
+:root .input, :root .select {
+  border-radius: 14px; background-color: var(--gl-ctl) !important; border-color: var(--gl-ctl-line) !important;
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / .04);
+}
+:root .input:focus, :root .select:focus { border-color: #f59e0b !important; box-shadow: 0 0 0 4px rgb(245 158 11 / .18); }
+:root [class*="badge"] { border-radius: 999px; }
+
+/* ── desktop sidebar: edge to edge, top to bottom, square corners. Glass in
+   dark mode only: light mode keeps the original solid white sidebar. ── */
+@media (min-width: 1024px) and (prefers-color-scheme: dark) {
+  :root #app aside {
+    margin: 0; border-radius: 0;
+    height: calc(100vh - var(--banner-h, 0px)) !important;
+    top: var(--banner-h, 0px) !important;
+    background: var(--gl-card) !important;
+    border: 0 !important; border-right: 1px solid var(--gl-line) !important;
+    -webkit-backdrop-filter: var(--gl-blur); backdrop-filter: var(--gl-blur);
+    box-shadow: none;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root .nav-link { border-radius: 14px; }
+  :root .nav-link:hover { background: var(--gl-ctl) !important; }
+  :root .nav-link.active { background: var(--gl-accent-tint) !important; box-shadow: inset 0 0 0 1px rgb(245 158 11 / .22); }
+}
+
+/* ── mobile: glass header and a floating glass tab bar ── */
+:root #app header.sticky {
+  background: color-mix(in srgb, var(--gl-bg) 70%, transparent) !important;
+  -webkit-backdrop-filter: saturate(1.6) blur(22px); backdrop-filter: saturate(1.6) blur(22px);
+  border-color: var(--gl-line) !important;
+}
+:root nav.fixed.bottom-0 {
+  left: 12px; right: 12px; bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  padding: 4px 6px !important; border-radius: 28px;
+  background: color-mix(in srgb, var(--gl-card-solid) 72%, transparent) !important;
+  -webkit-backdrop-filter: saturate(1.8) blur(24px); backdrop-filter: saturate(1.8) blur(24px);
+  border: 1px solid var(--gl-line) !important;
+  box-shadow: inset 0 1px 0 var(--gl-hi), 0 12px 32px -10px rgb(0 0 0 / .35);
+}
+:root .tab-link { padding: 6px 0 5px; gap: 3px; }
+:root .tab-link > span:first-child { width: 52px; height: 30px; border-radius: 999px; transition: background-color .2s; }
+:root .tab-link.active > span:first-child { background: var(--gl-accent-tint); }
+
+/* ── modal & toasts ── */
+:root #modal-root .fixed.inset-0 { background: rgb(12 10 9 / .35) !important; -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+/* modals are one solid surface: no backdrop showing through, so the sticky
+   title/footer and the timeline's day headers sit on exactly the same colour */
+:root #modal-root .card { background: var(--gl-card-solid) !important; -webkit-backdrop-filter: none; backdrop-filter: none; border-radius: 26px; }
+:root #modal-root .sticky[class*="bg-white"] { background-color: color-mix(in srgb, var(--gl-card-solid) 92%, transparent) !important; }
+@media (max-width: 639px) { :root #modal-root .card { border-radius: 26px 26px 0 0; } }
+:root #toasts > div { border-radius: 20px; -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+
+/* ── the timeline keeps its dots and rail, with a warmer rail and lit dots ── */
+:root .border-l-2.ml-1\.5 { border-left-color: var(--gl-rail) !important; }
+:root span.absolute.rounded-full.ring-4 {
+  --tw-ring-color: var(--gl-card-solid) !important;
+  box-shadow: 0 0 0 4px var(--gl-card-solid), 0 0 12px 1px rgb(251 191 36 / .45) !important;
+}
+:root span.absolute.rounded-full.ring-4.bg-sky-400 { box-shadow: 0 0 0 4px var(--gl-card-solid), 0 0 12px 1px rgb(56 189 248 / .45) !important; }
+:root span.absolute.rounded-full.ring-4[class*="bg-stone-"] { box-shadow: 0 0 0 4px var(--gl-card-solid) !important; }
+/* sticky day headers and fades in the timeline: match the glass ground */
+:root .card [class*="sticky-below"].bg-white, :root .card .bottom-full.h-8.bg-white { background-color: var(--gl-card-solid) !important; }
+:root .card [class*="from-white"] { --tw-gradient-from: var(--gl-card-solid) !important; }
+
+/* calendar cells, schedule rows: softer corners */
+:root .rounded-xl { border-radius: 16px; }
+:root .rounded-lg { border-radius: 12px; }
+
+/* sticky page-level headings (room names, editor bars, settings tabs): the
+   page's own colour, so they never read as a separately shaded band */
+:root .backdrop-blur[class*="bg-stone-100/"] {
+  background-color: color-mix(in srgb, var(--gl-bg) 90%, transparent) !important;
+}
+/* device tiles inside a room card: a faint tint of the card, not a grey slab */
+:root .card [class~="dark:bg-white/[0.04]"] { background-color: var(--gl-well) !important; }
+:root .card [class~="dark:bg-accent-600/15"] { background-color: rgb(245 158 11 / .1) !important; }
+
+/* any pinned strip inside a card (log date separators, day headers): the card colour */
+:root .card .sticky[class*="bg-white"], :root .card [class*="sticky-"][class*="bg-white"] { background-color: color-mix(in srgb, var(--gl-card-solid) 95%, transparent) !important; }
+:root .card [class*="sticky"][class*="bg-white"] { background-color: color-mix(in srgb, var(--gl-card-solid) 95%, transparent) !important; }
+:root .card .bg-stone-100:not([class*="dark:bg-white/[0.04]"]) { background-color: var(--gl-well) !important; }
+
+:root .rounded-t-3xl.bg-white { background-color: var(--gl-card-solid) !important; border-top: 1px solid var(--gl-line); }
+
+/* floating popovers (device picker, menus): a raised surface of their own,
+   a step above the card, with a clear edge and a real drop shadow */
+:root { --gl-pop: #ffffff; --gl-pop-shadow: 0 18px 44px -14px rgb(28 25 23 / .28), 0 2px 6px rgb(28 25 23 / .06); }
+@media (prefers-color-scheme: dark) { :root { --gl-pop: #2b2725; --gl-pop-shadow: 0 22px 50px -12px rgb(0 0 0 / .75), 0 2px 8px rgb(0 0 0 / .4); } }
+:root .absolute.z-30.shadow-xl {
+  background-color: var(--gl-pop) !important;
+  border-color: var(--gl-ctl-line) !important;
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 var(--gl-hi), var(--gl-pop-shadow) !important;
+}
+/* frosted cards are their own layers: lift the one with an open popover above its neighbours */
+:root .card:has(details[open] > .picker-scroll), :root .card:has(.absolute.z-30.shadow-xl:not(.hidden):not(.picker-scroll)) { position: relative; z-index: 1; }
+
+/* back to top: a small glass button that matches the theme (never a white
+   disc on a dark page), springing up into place instead of a flat fade */
+:root button[aria-label="Back to top"] {
+  background: color-mix(in srgb, var(--gl-card-solid) 70%, transparent) !important;
+  color: inherit !important;
+  border: 1px solid var(--gl-ctl-line);
+  -webkit-backdrop-filter: saturate(1.8) blur(18px); backdrop-filter: saturate(1.8) blur(18px);
+  box-shadow: inset 0 1px 0 var(--gl-hi), 0 10px 28px -10px rgb(0 0 0 / .45);
+  translate: none !important;
+  transform: translateY(0) scale(1);
+  transition: opacity .22s ease, transform .45s cubic-bezier(.34, 1.56, .64, 1), background-color .2s, color .2s !important;
+}
+:root button[aria-label="Back to top"].opacity-0 { transform: translateY(16px) scale(.7); }
+:root button[aria-label="Back to top"]:hover { background: var(--gl-accent-tint) !important; color: #d97706 !important; transform: translateY(-2px) scale(1.04); }
+@media (prefers-color-scheme: dark) { :root button[aria-label="Back to top"]:hover { color: #fbbf24 !important; } }
+@media (prefers-reduced-motion: reduce) { :root button[aria-label="Back to top"], :root button[aria-label="Back to top"].opacity-0 { transform: none; transition: opacity .2s !important; } }

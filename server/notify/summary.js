@@ -39,7 +39,12 @@ export function buildClusterSummary(cfg, clusterOrClusters) {
   });
   const from = cluster.startsAt.getTime() - 24 * 3600_000;
   const to = last.endsAt.getTime() + 12 * 3600_000;
-  const { allActions } = compiler.compile(clusters, from, to);
+  const compiled = compiler.compile(clusters, from, to).allActions;
+  // The window starts a day early to catch erev rules, which also pulls in the
+  // night BEFORE erev (Thursday) when away mode lights weeknights. Those aren't
+  // part of this Shabbos/Yom Tov: keep away lights from the erev day on only.
+  const erevDay = DateTime.fromJSDate(cluster.startsAt, { zone: cfg.location.tzid }).startOf('day').toMillis();
+  const allActions = compiled.filter((a) => !(a.source?.away && a.at < erevDay));
 
   const zoneName = (id) => cfg.zones.find((z) => z.id === id)?.friendlyName || `Zone ${id}`;
   const fmt = (d) => DateTime.fromJSDate(new Date(d), { zone: tz }).toFormat('EEE MMM d, h:mma');
@@ -63,11 +68,13 @@ export function buildClusterSummary(cfg, clusterOrClusters) {
       { k: 'Havdalah', v: fmt(c.endsAt) },
     ],
   }));
-  // guest mode already changes the compiled timeline above; surface it so the
-  // reader knows the schedule below is the guest-overridden one.
-  // (NOTE for later: show away mode here the same way once it exists.)
+  // guest/away mode already change the compiled timeline above; surface them so
+  // the reader knows the schedule below is the overridden one. Only when they
+  // actually shape THIS email's schedule: away mode set for a trip next month
+  // must not label this Shabbos's normal schedule as "presence-simulated".
+  // guest mode is always for the next Shabbos/Yom Tov, the one this email is about
   const guestOn = Boolean(cfg.guestMode?.enabled);
-  const awayOn = Boolean(cfg.awayMode?.enabled);
+  const awayOn = allActions.some((a) => a.source?.away);
 
   // The Schedules page groups a festival under one name, so the subject, title
   // and "go to Schedules → …" hint all use the festival (e.g. "Sukkos"), not the
@@ -88,7 +95,7 @@ export function buildClusterSummary(cfg, clusterOrClusters) {
       ...ct.rows.map((r) => `${multi ? '  ' : ''}${r.k}: ${r.v}`),
     ]),
     ...(guestOn ? ['', 'Guest mode is ON, the schedule below reflects your guest overrides (marked “Guest”).'] : []),
-    ...(awayOn ? ['', 'Away mode is ON, the times below are the presence-simulated schedule (jittered, with shorter lit periods).'] : []),
+    ...(awayOn ? ['', 'Away mode is ON, the times below are the randomized away schedule (times shifted a little, shorter lit periods; rows starting “Away mode:” are lights it adds).'] : []),
     '',
     'Planned light schedule:',
     ...allActions.map((a) => `  ${fmt(a.at)}  ${zoneName(a.zone)} -> ${a.type === 'flash' ? `flash ${a.times >= 2 ? 'twice' : 'once'}` : `${a.level}%`}  (${a.source.label || 'an unnamed rule'}${a.source.guest ? ' · Guest' : ''})`),
@@ -116,7 +123,7 @@ export function buildClusterSummary(cfg, clusterOrClusters) {
     ? `<div style="margin:0 0 18px;padding:11px 14px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;color:#1d4ed8;font-size:14px;">${svgIcon(ICON.user, '#1d4ed8')} <b>Guest mode is ON</b>, the schedule below reflects your guest overrides (rows marked <b>Guest</b>).</div>`
     : '';
   const awayNote = awayOn
-    ? `<div style="margin:0 0 18px;padding:11px 14px;background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px;color:#4338ca;font-size:14px;">${svgIcon(ICON.home, '#4338ca')} <b>Away mode is ON</b>, the times below are the presence-simulated schedule (jittered, with shorter lit periods so the house looks lived-in).</div>`
+    ? `<div style="margin:0 0 18px;padding:11px 14px;background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px;color:#4338ca;font-size:14px;">${svgIcon(ICON.home, '#4338ca')} <b>Away mode is ON</b>, the times below are the randomized away schedule (times shifted a little, with shorter lit periods so the house looks lived-in; rows starting “Away mode:” are lights it adds).</div>`
     : '';
 
   // Per-cluster time cards: label · value rows that stack cleanly at any width

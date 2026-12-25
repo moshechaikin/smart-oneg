@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { DateTime } from 'luxon';
-import { applyAwayMode, seededRand } from '../../server/engine/awayMode.js';
+import { applyAwayMode, seededRand, awayWindow, awayClusters, awayLastActionAt } from '../../server/engine/awayMode.js';
 
 const TZ = 'America/New_York';
 const at = (dateISO, hhmm) => DateTime.fromISO(`${dateISO}T${hhmm}`, { zone: TZ }).toMillis();
@@ -156,6 +156,240 @@ describe('applyAwayMode', () => {
       const acts = [{ at: at('2025-06-06', '19:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'early' } }];
       const out = applyAwayMode(acts, { awayMode: openEnded, zones, tzid: TZ, clusters: early });
       expect(byRule(out).early.at).toBe(at('2025-06-06', '19:00')); // untouched
+    });
+  });
+
+  // Nobody is home Motzei Shabbos to turn the lights off, so away mode closes
+  // out each covered Shabbos/Yom Tov by turning off every light still lit.
+  describe('Motzei all-off', () => {
+    const end = clusters[0].endsAt.getTime();
+    const motzei = (out) => out.filter((a) => a.source.ruleId === 'away-motzei-off');
+
+    it('turns off a light the schedule leaves on at havdalah', () => {
+      const acts = [{ at: at('2025-07-05', '19:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'on' } }];
+      const off = motzei(applyAwayMode(acts, { ...opts, awayMode: { ...base, quietFrom: '03:00', quietTo: '03:00' } }));
+      expect(off).toHaveLength(1);
+      expect(off[0]).toMatchObject({ zone: 2, level: 0, type: 'setLevel', at: end + 60_000 });
+    });
+
+    it('also covers a light lit on erev, before the away transform applies', () => {
+      const acts = [{ at: at('2025-07-04', '10:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'erev' } }];
+      expect(motzei(applyAwayMode(acts, opts))).toHaveLength(1);
+    });
+
+    it('adds nothing when the light is already off by havdalah', () => {
+      expect(motzei(applyAwayMode(mk(), opts))).toHaveLength(0);
+    });
+
+    it('never touches appliances', () => {
+      const acts = [{ at: at('2025-07-04', '18:00'), zone: 9, level: 100, type: 'setLevel', source: { ruleId: 'fridge' } }];
+      expect(motzei(applyAwayMode(acts, opts))).toHaveLength(0);
+    });
+
+    it('only counts the cluster\'s own actions when the compiler tagged them', () => {
+      const tagged = [{ ...clusters[0], id: 'c1' }];
+      const acts = [
+        // left on after a PREVIOUS Shabbos: not this cluster's doing
+        { at: at('2025-07-04', '09:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'old', clusterId: 'c0' } },
+      ];
+      expect(motzei(applyAwayMode(acts, { ...opts, clusters: tagged }))).toHaveLength(0);
+      acts.push({ at: at('2025-07-05', '19:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'on', clusterId: 'c1' } });
+      const off = motzei(applyAwayMode(acts, { ...opts, clusters: tagged, awayMode: { ...base, quietFrom: '03:00', quietTo: '03:00' } }));
+      expect(off).toHaveLength(1);
+      expect(off[0].source.clusterId).toBe('c1');
+    });
+  });
+
+  // Dates-only (the default): a covered cluster's Motzei turn-ON would relight
+  // the empty house right after the closing all-off, with nothing to close it.
+  it('drops a covered Shabbos\'s post-havdalah turn-ONs (dates only)', () => {
+    const tagged = [{ ...clusters[0], id: 'c1' }];
+    const acts = [
+      { at: at('2025-07-05', '21:45'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'motzeiOn', clusterId: 'c1' } },
+      { at: at('2025-07-05', '21:45'), zone: 9, level: 100, type: 'setLevel', source: { ruleId: 'urn', clusterId: 'c1' } },
+    ];
+    const out = byRule(applyAwayMode(acts, { ...opts, clusters: tagged }));
+    expect(out.motzeiOn).toBeUndefined();
+    expect(out.urn).toBeDefined(); // appliances are never touched
+  });
+
+  it('a period jittered past havdalah is dropped, never left lit after the all-off', () => {
+    // ON 3 minutes before havdalah; over many seeds some jitter it past the end
+    const acts = () => [{ at: clusters[0].endsAt.getTime() - 3 * 60_000, zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'late' } }];
+    const end = clusters[0].endsAt.getTime();
+    for (const seed of 'abcdefghijklmnop') {
+      const out = applyAwayMode(acts(), { ...opts, awayMode: { ...base, seed, quietFrom: '03:00', quietTo: '03:00' } });
+      const on = out.find((a) => a.source.ruleId === 'late');
+      if (on) {
+        expect(on.at).toBeLessThanOrEqual(end);
+        expect(out.some((a) => a.source.ruleId === 'away-motzei-off' && a.at > on.at)).toBe(true);
+      }
+    }
+  });
+
+  // Opt-in explicit times: the window extends into the weekdays around Shabbos.
+  describe('explicit times (opt-in weekday simulation)', () => {
+    const zones3 = [{ id: 2 }, { id: 3 }, { id: 4 }, { id: 9, kind: 'fridge' }];
+    // Thu 9:00 → Mon 22:00 around the Jul 4-5 Shabbos
+    const win = { ...base, from: '2025-07-03', to: '2025-07-07', start: '2025-07-03T09:00', end: '2025-07-07T22:00' };
+    const sunsetMs = (d) => at(d, '20:30');
+    const wOpts = { awayMode: win, zones: zones3, tzid: TZ, clusters: [{ ...clusters[0], id: 'c1' }], sunsetMs };
+    const lit = (out, zone, ms) => {
+      let on = false;
+      for (const a of out.filter((x) => x.zone === zone && x.type === 'setLevel' && x.at <= ms).sort((x, y) => x.at - y.at)) on = a.level > 0;
+      return on;
+    };
+
+    it('parses the window in the house timezone and ignores one with no start', () => {
+      expect(awayWindow(win, TZ)).toEqual({ start: at('2025-07-03', '09:00'), end: at('2025-07-07', '22:00') });
+      expect(awayWindow({ ...win, start: null }, TZ)).toBeNull();
+      expect(awayWindow({ ...win, end: '2025-07-03T08:00' }, TZ)).toBeNull(); // backwards
+      expect(awayWindow(base, TZ)).toBeNull();
+    });
+
+    it('the default (dates only) never simulates a weekday', () => {
+      const out = applyAwayMode([], { ...wOpts, awayMode: { ...win, start: null, end: null } });
+      expect(out).toHaveLength(0);
+    });
+
+    it('lights a few rooms on each weekday evening, never appliances, never during Shabbos', () => {
+      const out = applyAwayMode([], wOpts);
+      const sim = out.filter((a) => a.source.ruleId === 'away-sim');
+      expect(sim.length).toBeGreaterThan(0);
+      expect(sim.every((a) => a.zone !== 9)).toBe(true);
+      const [s, e] = [clusters[0].startsAt.getTime(), clusters[0].endsAt.getTime()];
+      expect(sim.every((a) => a.at < s || a.at > e)).toBe(true);
+      // Thursday and Sunday evenings both get something
+      const days = new Set(sim.map((a) => a.source.date));
+      expect(days.has('2025-07-03')).toBe(true);
+      expect(days.has('2025-07-06')).toBe(true);
+      // every simulated ON is paired with a later OFF for the same room
+      for (const a of sim.filter((x) => x.level > 0)) {
+        expect(sim.some((x) => x.zone === a.zone && x.level === 0 && x.at > a.at && x.source.date === a.source.date)).toBe(true);
+      }
+    });
+
+    it('weekday evenings are somewhat dimmed, never brighter than the schedule', () => {
+      const sim = applyAwayMode([], wOpts).filter((a) => a.source.ruleId === 'away-sim' && a.level > 0);
+      expect(sim.every((a) => a.level >= 45 && a.level <= 80)).toBe(true);
+      const capped = applyAwayMode([{ at: at('2025-07-04', '19:00'), zone: 2, level: 30, type: 'setLevel', source: { ruleId: 'dim' } }], wOpts)
+        .filter((a) => a.source.ruleId === 'away-sim' && a.level > 0 && a.zone === 2);
+      expect(capped.every((a) => a.level <= 30)).toBe(true);
+    });
+
+    it('is deterministic', () => {
+      const k = (arr) => arr.map((a) => `${a.zone}:${a.at}:${a.level}`).sort();
+      expect(k(applyAwayMode([], wOpts))).toEqual(k(applyAwayMode([], wOpts)));
+    });
+
+    it('simulated rooms are off before quiet hours and never turn on in them', () => {
+      const out = applyAwayMode([], wOpts).filter((a) => a.source.ruleId === 'away-sim');
+      for (const a of out) {
+        const dt = DateTime.fromMillis(a.at, { zone: TZ });
+        const m = dt.hour * 60 + dt.minute;
+        expect(m >= 23 * 60 || m < 6 * 60).toBe(false);
+      }
+    });
+
+    it('nothing is lit once the window closes, whatever the schedule left on', () => {
+      const acts = [
+        // erev prep left on, Motzei "lights on" rule, a Sunday light someone's rule never closes
+        { at: at('2025-07-04', '14:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'erev', clusterId: 'c1' } },
+        { at: at('2025-07-05', '21:40'), zone: 3, level: 100, type: 'setLevel', source: { ruleId: 'motzei', clusterId: 'c1' } },
+        { at: at('2025-07-07', '21:00'), zone: 4, level: 100, type: 'setLevel', source: { ruleId: 'late' } },
+      ];
+      for (const seed of 'abcdefgh') {
+        const out = applyAwayMode(acts.map((a) => ({ ...a })), { ...wOpts, awayMode: { ...win, seed } });
+        const endMs = at('2025-07-07', '22:00');
+        for (const z of [2, 3, 4]) expect(lit(out, z, endMs)).toBe(false);
+        // and nothing turns on after it either
+        expect(out.some((a) => a.at > endMs && a.level > 0 && a.zone !== 9)).toBe(false);
+      }
+    });
+
+    it('a weekday light the schedule never closes goes off at bedtime, not days later', () => {
+      const acts = [{ at: at('2025-07-05', '21:40'), zone: 3, level: 100, type: 'setLevel', source: { ruleId: 'motzei', clusterId: 'c1' } }];
+      for (const seed of 'abcdefgh') {
+        const out = applyAwayMode(acts.map((a) => ({ ...a })), { ...wOpts, awayMode: { ...win, seed, varyPct: 0 } });
+        const on = out.find((a) => a.source.ruleId === 'motzei');
+        if (!on) continue;
+        const off = out.filter((a) => a.zone === 3 && a.level === 0 && a.at > on.at).sort((x, y) => x.at - y.at)[0];
+        expect(off).toBeDefined();
+        expect(off.at).toBeLessThanOrEqual(at('2025-07-05', '23:15'));
+      }
+    });
+
+    it('a weekday rule is never jittered into Shabbos', () => {
+      const endMs = clusters[0].endsAt.getTime();
+      const acts = [{ at: endMs + 5 * 60_000, zone: 4, level: 100, type: 'setLevel', source: { ruleId: 'motzei', clusterId: 'c1' } }];
+      for (const seed of 'abcdefghijklmnop') {
+        const out = applyAwayMode(acts.map((a) => ({ ...a })), { ...wOpts, awayMode: { ...win, seed, varyPct: 0 } });
+        const on = out.find((a) => a.source.ruleId === 'motzei');
+        expect(on.at).toBeGreaterThan(endMs);
+      }
+    });
+
+    it('nothing turns on before the household has left', () => {
+      const acts = [
+        { at: at('2025-07-03', '09:05'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'early' } },
+        { at: at('2025-07-03', '10:00'), zone: 2, level: 0, type: 'setLevel', source: { ruleId: 'earlyOff' } },
+      ];
+      for (const seed of 'abcdefgh') {
+        const out = applyAwayMode(acts.map((a) => ({ ...a })), { ...wOpts, awayMode: { ...win, seed, varyPct: 0 } });
+        const on = out.find((a) => a.source.ruleId === 'early');
+        expect(on.at).toBeGreaterThanOrEqual(at('2025-07-03', '09:00'));
+      }
+    });
+
+    it('generated actions carry a bounded expiresAt so they stop governing after', () => {
+      const out = applyAwayMode([], wOpts).filter((a) => a.source.away);
+      expect(out.length).toBeGreaterThan(0);
+      for (const a of out) expect(a.expiresAt).toBeGreaterThanOrEqual(a.at);
+    });
+
+    it('respects the compiler range (no evenings outside it)', () => {
+      const out = applyAwayMode([], { ...wOpts, rangeStartMs: at('2025-07-06', '00:00'), rangeEndMs: at('2025-07-08', '00:00') });
+      expect(out.filter((a) => a.source.ruleId === 'away-sim').every((a) => a.at >= at('2025-07-06', '00:00'))).toBe(true);
+    });
+
+    describe('with no return time (until I turn it off)', () => {
+      const open = { ...win, to: null, end: null };
+      it('runs from the leave time with no end', () => {
+        expect(awayWindow(open, TZ)).toEqual({ start: at('2025-07-03', '09:00'), end: Infinity });
+        expect(awayLastActionAt(open, [{ ...clusters[0], id: 'c1' }], TZ)).toBeNull();
+        expect(awayClusters(open, [{ ...clusters[0], id: 'c1' }], TZ)).toHaveLength(1);
+      });
+      it('simulates weekday evenings across the compile range, with no end-of-window all-off', () => {
+        const rangeEndMs = at('2025-07-20', '00:00');
+        const out = applyAwayMode([], { ...wOpts, awayMode: open, rangeEndMs });
+        const sim = out.filter((a) => a.source.ruleId === 'away-sim');
+        expect(sim.some((a) => a.at > at('2025-07-14', '00:00'))).toBe(true); // keeps going past a week
+        expect(sim.every((a) => a.at >= at('2025-07-03', '09:00') && a.at <= rangeEndMs)).toBe(true);
+        expect(out.some((a) => a.source.ruleId === 'away-end-off')).toBe(false);
+        const [s, e] = [clusters[0].startsAt.getTime(), clusters[0].endsAt.getTime()];
+        expect(sim.filter((a) => a.level > 0).every((a) => a.at < s || a.at > e)).toBe(true); // never during Shabbos
+      });
+      it('never lands on a Shabbos it was only told about through assurClusters', () => {
+        const shabbos = { ...clusters[0], id: 'c1' };
+        const sim = applyAwayMode([], { ...wOpts, awayMode: open, clusters: [], assurClusters: [shabbos], rangeEndMs: at('2025-07-10', '00:00') })
+          .filter((a) => a.source.ruleId === 'away-sim' && a.level > 0);
+        expect(sim.length).toBeGreaterThan(0);
+        expect(sim.every((a) => a.at < shabbos.startsAt.getTime() || a.at > shabbos.endsAt.getTime())).toBe(true);
+      });
+      it('stays bounded even without a compile range', () => {
+        const sim = applyAwayMode([], { ...wOpts, awayMode: open }).filter((a) => a.source.ruleId === 'away-sim');
+        expect(sim.length).toBeGreaterThan(0);
+        expect(sim.every((a) => a.at <= at('2025-07-03', '09:00') + 61 * 86400_000)).toBe(true);
+      });
+    });
+
+    it('covers clusters by instant, and the last action is the window end', () => {
+      const c = [{ ...clusters[0], id: 'c1' }];
+      expect(awayClusters(win, c, TZ)).toHaveLength(1);
+      expect(awayClusters({ ...win, start: '2025-07-06T09:00', end: '2025-07-07T09:00' }, c, TZ)).toHaveLength(0);
+      expect(awayLastActionAt(win, c, TZ)).toBe(at('2025-07-07', '22:00'));
+      expect(awayLastActionAt(base, c, TZ)).toBe(clusters[0].endsAt.getTime() + 60_000);
+      expect(awayLastActionAt({ ...base, to: null }, [], TZ)).toBeNull();
     });
   });
 });

@@ -1,10 +1,12 @@
 import { Router } from 'express';
+import { DateTime } from 'luxon';
 import { nanoid } from 'nanoid';
 import { CalendarService } from '../calendar/CalendarService.js';
 import { DAY_TYPES, VARIANTS_BY_DAY_TYPE, CHUL_ONLY_DAY_TYPES } from '../calendar/dayTypes.js';
 import { SceneRepository } from '../engine/SceneRepository.js';
 import { TimelineCompiler } from '../engine/TimelineCompiler.js';
 import { ConflictDetector } from '../engine/ConflictDetector.js';
+import { awayClusters } from '../engine/awayMode.js';
 import { findSceneReferences, sceneDescendants } from '../engine/references.js';
 import { yomTovSheet, shabbosYearSheet, FESTIVALS } from '../pdf/zmanimSheet.js';
 import { omerSheet } from '../pdf/omerSheet.js';
@@ -223,7 +225,7 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
       guestMode: forceGuest || (!forceGuestOff && (cfg.guestMode?.enabled ?? false)),
       guestUntil: forceGuest ? null : (cfg.guestMode?.until ? new Date(cfg.guestMode.until).getTime() : null),
       awayMode: forceAway
-        ? { ...cfg.awayMode, enabled: true, from: date, to: date }
+        ? { ...cfg.awayMode, enabled: true, from: date, to: date, start: null, end: null }
         : (cfg.awayMode?.enabled ? cfg.awayMode : null),
       zones: cfg.zones,
     });
@@ -279,6 +281,23 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
     res.json(buildTimeline(cfg, { ...timelineParams(req.body ?? {}), schedules }));
   });
 
+  // Guest and away mode run side by side. They only clash on a Shabbos/Yom
+  // Tov that BOTH cover (guests are home, yet the house should look empty).
+  // The one cluster guest mode covers: the active-or-next one when turning it
+  // on, or the one ending at its stored `until`.
+  const guestCluster = (cfg, until = cfg.guestMode?.until) => {
+    if (!cfg.location.lat) return null;
+    const now = Date.now();
+    const from = new Date(now - 2 * 86400_000).toISOString().slice(0, 10);
+    const to = new Date(now + 400 * 86400_000).toISOString().slice(0, 10);
+    const all = calendarFor(cfg).clusters(from, to);
+    if (until == null) return all.find((c) => c.endsAt.getTime() > now) ?? null;
+    const u = new Date(until).getTime();
+    return all.find((c) => Math.abs(c.endsAt.getTime() - u) < 60_000) ?? null;
+  };
+  const awayCovers = (awayMode, cluster, tzid) => Boolean(
+    awayMode?.enabled && cluster && awayClusters(awayMode, [cluster], tzid).length);
+
   /**
    * Toggle guest mode. Enabling computes an expiry ("until") = havdalah of the
    * active-or-next cluster, so guest mode auto-turns-off after that one
@@ -287,28 +306,28 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
   router.post('/guest-mode', (req, res) => {
     const cfg = configStore.get();
     const enabled = Boolean(req.body?.enabled);
-    let until = null;
-    let cluster = null;
-    if (enabled && cfg.location.lat) {
-      const cal = calendarFor(cfg);
-      const now = Date.now();
-      const from = new Date(now - 2 * 86400_000).toISOString().slice(0, 10);
-      const to = new Date(now + 400 * 86400_000).toISOString().slice(0, 10);
-      cluster = cal.clusters(from, to).find((c) => c.endsAt.getTime() > now);
-      until = cluster ? cluster.endsAt.toISOString() : null;
+    const cluster = enabled ? guestCluster(cfg, null) : null;
+    const until = cluster ? cluster.endsAt.toISOString() : null;
+    // Away mode covering this same Shabbos/Yom Tov is the one real clash: say
+    // so (409) unless the caller confirmed replacing it. Any other away window
+    // (next week, a later Yom Tov) stays on untouched.
+    const clash = enabled && awayCovers(cfg.awayMode, cluster, cfg.location.tzid);
+    if (clash && !req.body?.replace) {
+      return res.status(409).json({
+        error: `Away mode also covers ${cluster.label}`, conflict: 'away', label: cluster.label,
+      });
     }
     const wasEnabled = cfg.guestMode?.enabled;
-    // guest and away are mutually exclusive
-    configStore.update({ guestMode: { enabled, until }, ...(enabled ? { awayMode: { enabled: false, from: null, to: null, label: null } } : {}) });
+    configStore.update({ guestMode: { enabled, until }, ...(clash ? { awayMode: { enabled: false, from: null, to: null, start: null, end: null, label: null } } : {}) });
     scheduler.recompile();
     // notify only on the ON transition (the auto-OFF is notified from the scheduler)
     if (enabled && !wasEnabled) {
       const endsHuman = until
         ? new Date(until).toLocaleString('en-US', { timeZone: cfg.location.tzid, weekday: 'short', hour: 'numeric', minute: '2-digit' })
         : null;
-      notifier?.send('guest-mode-on', { label: cluster?.label, endsHuman });
+      notifier?.send('guest-mode-on', { label: cluster?.label, endsHuman, awayOff: Boolean(clash) });
     }
-    res.json({ enabled, until, cluster: cluster ? { label: cluster.label, endsAt: cluster.endsAt } : null });
+    res.json({ enabled, until, cluster: cluster ? { label: cluster.label, endsAt: cluster.endsAt } : null, awayOff: clash });
   });
 
   // ── away mode (presence simulation) ──────────────────────────────────────
@@ -321,6 +340,8 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
   };
   const festOf = (c) => { for (const d of c.days) if (FEST[d.dayType]) return FEST[d.dayType]; return null; };
   const shortDate = (iso) => new Date(`${iso}T12:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  // 'YYYY-MM-DDTHH:mm' (house-local wall time) → "Fri Aug 8, 9:00 AM"
+  const humanLocal = (local) => DateTime.fromISO(local).toFormat('ccc LLL d, h:mm a');
 
   // Suggested away windows: the next several Shabbosos (rolling — always
   // upcoming), and every whole festival in the coming year (Chol Hamoed is
@@ -371,28 +392,58 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
     const cfg = configStore.get();
     const enabled = Boolean(req.body?.enabled);
     if (!enabled) {
-      configStore.update({ awayMode: { enabled: false, from: null, to: null, label: null } });
+      configStore.update({ awayMode: { enabled: false, from: null, to: null, start: null, end: null, label: null } });
       scheduler.recompile();
       return res.json({ enabled: false });
     }
-    const { from, label } = req.body ?? {};
-    // `to: null` = open-ended ("away until I turn it off" — a vacation home).
+    const { label } = req.body ?? {};
+    let { from } = req.body ?? {};
+    // `to: null` = open-ended ("away until I turn it off", a vacation home).
     // Nothing auto-expires it; only the user turning away mode off ends it.
-    const to = req.body?.to ?? null;
+    let to = req.body?.to ?? null;
+    // Opt-in: explicit local start/end times extend the window past Shabbos /
+    // Yom Tov into the days around it (simulated weekday evenings). Both or
+    // neither; they define the window, so from/to become their dates.
+    const start = req.body?.start ?? null;
+    const end = req.body?.end ?? null;
+    const LOCAL_DT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+    // No `end` with a `start`: open-ended ("leaving Thursday, until I turn it
+    // off"), weekday evenings included, never ending on its own.
+    if (start != null || end != null) {
+      if (!LOCAL_DT.test(start ?? '') || (end != null && (!LOCAL_DT.test(end) || start >= end))) {
+        return res.status(400).json({ error: 'Pick a start and an end time, with the end after the start' });
+      }
+      const tz = cfg.location.tzid;
+      if (end != null && DateTime.fromISO(end, { zone: tz }).toMillis() <= Date.now()) {
+        return res.status(400).json({ error: 'That window has already ended' });
+      }
+      from = start.slice(0, 10);
+      to = end != null ? end.slice(0, 10) : null;
+    }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from ?? '')) {
       return res.status(400).json({ error: 'A valid start date is required' });
     }
     if (to !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to)) {
       return res.status(400).json({ error: 'A valid from/to date range is required' });
     }
-    // away and guest are mutually exclusive — turning one on turns the other off
-    configStore.update({
-      guestMode: { enabled: false, until: null },
-      awayMode: { ...cfg.awayMode, enabled: true, from, to, label: label ?? null },
-    });
+    // Guest mode stays on unless this window covers ITS Shabbos/Yom Tov (the
+    // one real clash): then say so (409) unless the caller confirmed.
+    const awayMode = { ...cfg.awayMode, enabled: true, from, to, start, end, label: label ?? null };
+    const gc = cfg.guestMode?.enabled ? guestCluster(cfg) : null;
+    const clash = awayCovers(awayMode, gc, cfg.location.tzid);
+    if (clash && !req.body?.replace) {
+      return res.status(409).json({
+        error: `Guest mode is on for ${gc.label}`, conflict: 'guest', label: gc.label,
+      });
+    }
+    configStore.update({ awayMode, ...(clash ? { guestMode: { enabled: false, until: null } } : {}) });
     scheduler.recompile();
-    notifier?.send('away-mode-on', { label: label ?? null, from: shortDate(from), to: shortDate(to) });
-    res.json({ enabled: true, from, to, label: label ?? null });
+    notifier?.send('away-mode-on', {
+      label: label ?? null, from: shortDate(from), to: to ? shortDate(to) : null,
+      ...(start ? { startHuman: humanLocal(start), endHuman: end ? humanLocal(end) : null } : {}),
+      guestOff: Boolean(clash),
+    });
+    res.json({ enabled: true, from, to, start, end, label: label ?? null, guestOff: clash });
   });
 
   router.post('/compile', (_req, res) => {

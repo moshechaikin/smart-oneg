@@ -9,6 +9,7 @@ import { blinkLevels } from '../devices/DeviceBus.js';
 import { ZoneLock } from './ZoneLock.js';
 import { driveZone } from './driveZone.js';
 import { isMomentary } from './zoneKinds.js';
+import { awayLastActionAt } from './awayMode.js';
 
 const HORIZON_PAST_MS = 24 * 3600_000;
 const HORIZON_FUTURE_MS = 72 * 3600_000;
@@ -16,6 +17,10 @@ const ARM_WINDOW_MS = 6 * 3600_000;
 const FIRE_TOLERANCE_MS = 90_000;
 const WATCHDOG_INTERVAL_MS = 60_000;
 const WATCHDOG_DRIFT_MS = 120_000;
+// Away mode switches off this long after its last action (the Motzei or
+// end-of-window all-off). Kept within that action's own governing grace, so a
+// reboot right after it still reconciles the lights off before the mode ends.
+const AWAY_EXPIRY_GRACE_MS = 30 * 60_000;
 
 /**
  * Orchestrates the runtime: recompiles the rolling timeline, arms one-shot
@@ -35,6 +40,7 @@ export class Scheduler extends EventEmitter {
   #lastTick = 0;
   #clusterEndTimer = null;
   #clusterStartTimer = null;
+  #modeExpiryTimer = null;
   #lastActiveClusterId = null;
   #caughtUpClusterId = null; // cluster whose entry catch-up already ran (or was covered by a reconcile)
 
@@ -82,6 +88,8 @@ export class Scheduler extends EventEmitter {
       //    point). Boot/reconnect catch-up is separate (Lutron 'ready' -> reconcile).
       const before = this.#expectedByZone();
       this.recompile({ catchup: false });
+      this.#offStrandedAwayLights()
+        .catch((err) => this.log?.error({ err: err.message }, 'turning off away mode lights failed'));
       if (this.testOffsetMs !== 0 || this.activeCluster()) {
         this.reconcile().catch((err) => this.log?.error({ err: err.message }, 'reconcile after config change failed'));
       } else if (this.enforcingCluster()) {
@@ -302,6 +310,42 @@ export class Scheduler extends EventEmitter {
     clearInterval(this.#watchdog);
     clearTimeout(this.#clusterEndTimer);
     clearTimeout(this.#clusterStartTimer);
+    clearTimeout(this.#modeExpiryTimer);
+  }
+
+  /**
+   * Real-time instant a bounded away window is over: shortly after its last
+   * action (the Motzei all-off of the last Shabbos/Yom Tov it covers, or the
+   * end-of-window all-off when it has explicit times). A dates-only window
+   * covering no cluster falls back to the end of its `to` day, in the HOUSE's
+   * timezone (a bare `new Date('…T23:59:59')` is the server's zone, UTC in
+   * Docker). Null when off or open-ended.
+   */
+  #awayExpiresAt(cfg) {
+    const am = cfg.awayMode;
+    if (!am?.enabled || !am.from || !am.to) return null;
+    const tz = cfg.location.tzid;
+    const cal = new CalendarService({ location: cfg.location, times: cfg.times, locale: cfg.display?.locale });
+    const dayBefore = DateTime.fromISO(am.from, { zone: tz }).minus({ days: 1 }).toISODate();
+    const dayAfter = DateTime.fromISO(am.to, { zone: tz }).plus({ days: 1 }).toISODate();
+    const last = awayLastActionAt(am, cal.clusters(dayBefore, dayAfter), tz);
+    if (last != null) return last + AWAY_EXPIRY_GRACE_MS;
+    return DateTime.fromISO(am.to, { zone: tz }).endOf('day').toMillis();
+  }
+
+  /**
+   * Arm a timer for the next guest/away auto-expiry, so the mode switches off
+   * on time rather than waiting for the next recompile (the 00:05 cron, a
+   * config save, or someone opening the dashboard). The timer just recompiles;
+   * recompile() does the actual expiry.
+   */
+  #armModeExpiry(cfg, realNow) {
+    clearTimeout(this.#modeExpiryTimer);
+    const guestAt = cfg.guestMode?.enabled && cfg.guestMode.until ? new Date(cfg.guestMode.until).getTime() : null;
+    const at = Math.min(...[guestAt, this.#awayExpiresAt(cfg)].filter((t) => t != null));
+    if (!Number.isFinite(at) || at - realNow > ARM_WINDOW_MS) return; // the hourly cron re-arms
+    this.#modeExpiryTimer = setTimeout(() => this.recompile(), Math.max(0, at - realNow) + 1000);
+    this.#modeExpiryTimer.unref?.();
   }
 
   /** Rebuild calendar + timeline for the rolling horizon. Synchronous & deterministic. */
@@ -329,16 +373,17 @@ export class Scheduler extends EventEmitter {
       this.config.update({ guestMode: { enabled: false, until: null } }); // re-triggers recompile
       return;
     }
-    // Away mode auto-expires once its date window has fully passed (real time).
-    // The `cfg.awayMode.to` guard is load-bearing: an open-ended window (a
-    // vacation home, "until I turn it off") has no `to` and must never expire.
-    if (this.canAct() && cfg.awayMode?.enabled && cfg.awayMode.to
-      && realNow > new Date(`${cfg.awayMode.to}T23:59:59`).getTime() + 6 * 3600_000) {
+    // Away mode auto-expires once its last Shabbos/Yom Tov is over (real time).
+    // An open-ended window (a vacation home, "until I turn it off") has no `to`
+    // and must never expire (#awayExpiresAt returns null for it).
+    const awayEnd = this.canAct() ? this.#awayExpiresAt(cfg) : null;
+    if (awayEnd != null && realNow > awayEnd) {
       this.log?.info('away mode window elapsed — turning it off');
       this.notifier?.send('away-mode-off', {});
-      this.config.update({ awayMode: { enabled: false, from: null, to: null, label: null } });
+      this.config.update({ awayMode: { enabled: false, from: null, to: null, start: null, end: null, label: null } });
       return;
     }
+    this.#armModeExpiry(cfg, realNow);
     const calendar = new CalendarService({ location: cfg.location, times: cfg.times, locale: cfg.display?.locale });
     const fromISO = new Date(now - HORIZON_PAST_MS).toISOString().slice(0, 10);
     const toISO = new Date(now + HORIZON_FUTURE_MS).toISOString().slice(0, 10);
@@ -429,11 +474,114 @@ export class Scheduler extends EventEmitter {
       this.log?.info({ zone }, 'reconcile: skipping latched zone');
       return;
     }
+    // the same ownership rules as a live action: a catch-up after a restart or
+    // reconnect must never switch off a light away mode didn't turn on
+    const governing = this.#governingAction(zone, this.now());
+    const gate = governing ? this.#awayGate(governing) : { go: true };
+    if (!gate.go) { if (governing) this.#awayAfter(zone, expected, gate); return; }
     try {
       await driveZone(this, zone, expected);
+      if (governing) this.#awayAfter(zone, expected, gate);
     } catch (err) {
       this.log?.error({ zone, err: err.message }, 'reconcile setLevel failed');
     }
+  }
+
+  /** Someone changed this light since the app last set it: what the switch
+   *  reports differs from what the app commanded. Unknown = not changed. */
+  #changedByHand(zone) {
+    const reported = this.tracker.reported(zone);
+    const expected = this.tracker.expected(zone);
+    if (typeof reported !== 'number' || typeof expected !== 'number') return false;
+    return Math.abs(reported - expected) > 1;
+  }
+
+  /**
+   * The lights away mode itself switched on, zone -> level, persisted so a
+   * restart mid-evening still knows them. Away mode only ever switches OFF a
+   * light on this list: a light something else turned on (a Lutron/HomeKit
+   * automation, a wall switch, a person) is never its to turn off.
+   */
+  #awayLedger() {
+    const st = this.state.get();
+    st.awayLit ??= {};
+    return st.awayLit;
+  }
+
+  #awayOwn(zone, level) { this.#awayLedger()[zone] = level; this.state.save?.(); }
+
+  #awayRelease(zone) {
+    const l = this.#awayLedger();
+    if (zone in l) { delete l[zone]; this.state.save?.(); }
+  }
+
+  /**
+   * Should this action touch the light, given what away mode owns?
+   *  - away mode's OWN lights (simulated evenings) only turn ON a light that is
+   *    off: a light already on belongs to someone else and is left as it is.
+   *  - away mode's own OFFs (bedtime, after havdalah, trip end) only turn off a
+   *    light away mode turned on, and not if a person changed it since.
+   *  - the user's own (randomized) schedule always runs; while away mode is
+   *    on, a light it turns on from off is remembered so away mode closes it.
+   * Returns { go, own?, release? }: whether to drive, and the bookkeeping to
+   * apply once the drive has happened.
+   */
+  #awayGate(action) {
+    if (action.type !== 'setLevel') return { go: true };
+    const zone = action.zone;
+    const owned = zone in this.#awayLedger();
+    const reported = this.tracker.reported(zone);
+    const isOn = typeof reported === 'number' && reported > 0;
+    if (action.source?.away) {
+      if (action.level > 0) {
+        if (owned) return this.#changedByHand(zone) ? { go: false, release: true } : { go: true, own: true };
+        return isOn ? { go: false } : { go: true, own: true };
+      }
+      if (!owned) return { go: false };
+      if (this.#changedByHand(zone)) return { go: false, release: true };
+      return { go: true, release: true };
+    }
+    if (!this.config.get().awayMode?.enabled) return { go: true };
+    if (action.level > 0) return { go: true, own: !isOn || owned };
+    return { go: true, release: true };
+  }
+
+  #awayAfter(zone, level, gate) {
+    if (gate.own) this.#awayOwn(zone, level);
+    else if (gate.release) this.#awayRelease(zone);
+  }
+
+  /**
+   * Away mode was turned off (or ended): switch off the lights it turned on
+   * that nothing governs any more, except ones a person changed since. Then
+   * forget them all, so it never touches them again.
+   */
+  async #offStrandedAwayLights() {
+    if (this.config.get().awayMode?.enabled) return;
+    const ledger = this.#awayLedger();
+    const zones = Object.keys(ledger).map(Number);
+    if (!zones.length || !this.canAct() || !this.devices.connected) return;
+    for (const zone of zones) {
+      if (!(zone in ledger)) continue;
+      if (expectedLevel(this.compiled.allActions, zone, this.now()) === undefined && !this.#changedByHand(zone)) {
+        await this.executeAction({
+          at: this.now(), zone, level: 0, type: 'setLevel', fadeSec: 0,
+          source: { away: true, ruleId: 'away-turned-off', label: 'Away mode off: a light it turned on goes off' },
+        });
+      }
+      this.#awayRelease(zone);
+    }
+  }
+
+  /** The setLevel action that sets this zone's expected level at t (as expectedLevel()). */
+  #governingAction(zone, t) {
+    let found;
+    for (const a of this.compiled.allActions) {
+      if (a.at > t) break;
+      if (a.expiresAt !== undefined && t > a.expiresAt) continue;
+      if (a.zone === zone && a.type === 'setLevel') found = a;
+    }
+    return found;
   }
 
   /** Snapshot of every governed zone's expected level for right now. */
@@ -718,6 +866,15 @@ export class Scheduler extends EventEmitter {
       this.log?.warn({ zone: action.zone, source: action.source }, "action skipped: zone latched by non-Jew's override");
       return;
     }
+    // Away mode's own lights (simulated evenings, bedtime and end-of-window
+    // offs) never override a person: if someone changed this light by hand
+    // since the app last set it (home early, a house sitter), leave it alone.
+    const gate = this.#awayGate(action);
+    if (!gate.go) {
+      this.#awayAfter(action.zone, action.level, gate);
+      this.log?.info({ zone: action.zone, source: action.source }, 'away action skipped: not a light away mode turned on, or changed by hand');
+      return;
+    }
     try {
       if (action.type === 'callWebhook') {
         // momentary by construction: one shot, no verify, no retry. A retry
@@ -768,6 +925,7 @@ export class Scheduler extends EventEmitter {
         }
       }
       this.enforcement.scheduledActionExecuted(action.zone);
+      this.#awayAfter(action.zone, action.level, gate);
       this.log?.info({ zone: action.zone, to: action.level, type: action.type, source: action.source }, 'action executed');
       this.emit('actionExecuted', action);
     } catch (err) {
@@ -793,6 +951,7 @@ export class Scheduler extends EventEmitter {
       new Cron('0 * * * *', { timezone: tz }, () => {
         this.#updateActiveCluster(this.now());
         this.#armTimers(this.now());
+        this.#armModeExpiry(this.config.get(), Date.now());
       }),
     ];
   }

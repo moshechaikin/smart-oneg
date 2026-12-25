@@ -158,7 +158,10 @@ export function healthHandler({ configStore, stateStore, devices, failover, sche
         const in7 = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
         // `to: null` is open-ended — it never stops being live on its own
         const live = !am.to || am.to >= today;
-        return { active: live && am.from <= in7, scheduled: live && am.from > in7, label: am.label ?? null, from: am.from, to: am.to };
+        return {
+          active: live && am.from <= in7, scheduled: live && am.from > in7,
+          label: am.label ?? null, from: am.from, to: am.to, start: am.start ?? null, end: am.end ?? null,
+        };
       })(),
       // the standby's live view of the primary (reachable? active? last sync?)
       // powers the dashboard/login banners; primary instances report role only

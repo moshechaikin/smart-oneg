@@ -272,10 +272,31 @@ export function fmtDateRange(from, to) {
  * the vacation-home case) must not render as a bare start date — that reads
  * like a one-day window — so it says so explicitly.
  */
-export function fmtAwayWindow(from, to) {
+export function fmtAwayWindow(from, to, start = null, end = null) {
+  if (start && end) return `${fmtLocalDT(start)} → ${fmtLocalDT(end)}`;
+  if (start) return `from ${fmtLocalDT(start)}, until you turn it off`;
   if (!from) return '';
   const d = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   return to ? fmtDateRange(from, to) : `from ${d(from)}, until you turn it off`;
+}
+
+/** House-local 'YYYY-MM-DDTHH:mm' → "Fri, Jul 4, 9:00 AM". */
+export function fmtLocalDT(local) {
+  const dt = new Date(local);
+  if (Number.isNaN(dt.getTime())) return local;
+  return dt.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+/**
+ * The away window as one line for the banner/card. A preset label already
+ * embeds its date ("Shabbos · Oct 10"), so it's used as is; explicit times
+ * (the opt-in extended window) are always spelled out after it.
+ */
+export function awayTag(a) {
+  if (!a) return '';
+  const times = a.start ? fmtAwayWindow(null, null, a.start, a.end) : '';
+  if (a.label) return times ? `${a.label} · ${times}` : a.label;
+  return fmtAwayWindow(a.from, a.to, a.start, a.end);
 }
 
 /**

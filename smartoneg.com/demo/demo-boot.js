@@ -9,6 +9,7 @@ import { TimelineCompiler } from './engine/engine/TimelineCompiler.js';
 import { SceneRepository } from './engine/engine/SceneRepository.js';
 import { ConflictDetector } from './engine/engine/ConflictDetector.js';
 import { findZoneReferences } from './engine/engine/references.js';
+import { awayClusters } from './engine/engine/awayMode.js';
 
 // lets the shared frontend know it's running in the read-only static demo
 window.__SMARTONEG_DEMO__ = true;
@@ -101,6 +102,17 @@ const zonesWithState = () => config.zones.map((z) => ({
 }));
 const demoError = (msg) => ({ __status: 409, error: msg });
 
+// Guest and away mode run side by side; they clash only on a Shabbos/Yom Tov
+// both cover. guestCluster: the active-or-next one (until null) or the one
+// ending at guest mode's stored `until`.
+const guestCluster = (until) => {
+  const all = calendarFor().clusters(plusDaysISO(-2), plusDaysISO(400));
+  if (until == null) return all.find((c) => new Date(c.endsAt).getTime() > Date.now()) ?? null;
+  const u = new Date(until).getTime();
+  return all.find((c) => Math.abs(new Date(c.endsAt).getTime() - u) < 60_000) ?? null;
+};
+const awayCovers = (awayMode, cluster) => Boolean(awayMode?.enabled && cluster && awayClusters(awayMode, [cluster], config.location.tzid).length);
+
 // a small slice of the real curated Israeli-city table (Israel mode dropdown)
 const IL_CITIES = [
   { name: 'Jerusalem', he: 'ירושלים', lat: 31.76904, lng: 35.21633, elevation: 754 },
@@ -126,9 +138,9 @@ const routes = [
     failover: { role: 'primary' },
     away: (() => { // same active-vs-scheduled split as the real server
       const am = config.awayMode;
-      if (!am?.enabled || !am.from || !am.to) return { active: false, scheduled: false };
-      const today = todayISO(); const in7 = plusDaysISO(7); const live = am.to >= today;
-      return { active: live && am.from <= in7, scheduled: live && am.from > in7, label: am.label ?? null, from: am.from, to: am.to };
+      if (!am?.enabled || !am.from) return { active: false, scheduled: false };
+      const today = todayISO(); const in7 = plusDaysISO(7); const live = !am.to || am.to >= today;
+      return { active: live && am.from <= in7, scheduled: live && am.from > in7, label: am.label ?? null, from: am.from, to: am.to, start: am.start ?? null, end: am.end ?? null };
     })(),
     update: { current: 'demo', latest: 'demo', updateAvailable: false, canSelfUpdate: false },
     // per-bridge breakdown from the demo's device sources (all connected here)
@@ -226,12 +238,16 @@ const routes = [
   ['GET', /^\/api\/hebrew-dates$/, (m, body, url) => calendarFor().hebrewDates(url.searchParams.get('from') || todayISO(), url.searchParams.get('to') || plusDaysISO(40))],
   ['POST', /^\/api\/compile$/, () => { const tl = timelineFor(todayISO()); return { report: tl.report, conflicts: tl.conflicts }; }],
   ['POST', /^\/api\/guest-mode$/, (m, body) => {
-    const enabled = Boolean(body.enabled); let until = null, cluster = null;
-    if (enabled) { const c = calendarFor().clusters(todayISO(), plusDaysISO(400)).find((x) => new Date(x.endsAt).getTime() > Date.now()); cluster = c; until = c ? new Date(c.endsAt).toISOString() : null; }
+    const enabled = Boolean(body.enabled);
+    const cluster = enabled ? guestCluster(null) : null;
+    const until = cluster ? new Date(cluster.endsAt).toISOString() : null;
+    // only an away window covering this same Shabbos/Yom Tov clashes (same rules as the real server)
+    const clash = enabled && awayCovers(config.awayMode, cluster);
+    if (clash && !body.replace) return { __status: 409, error: `Away mode also covers ${cluster.label}`, conflict: 'away', label: cluster.label };
     config.guestMode = { enabled, until };
-    if (enabled) config.awayMode = { ...config.awayMode, enabled: false, from: null, to: null, label: null }; // mutually exclusive
+    if (clash) config.awayMode = { ...config.awayMode, enabled: false, from: null, to: null, start: null, end: null, label: null };
     saveConfig();
-    return { enabled, until, cluster: cluster ? { label: cluster.label, endsAt: cluster.endsAt } : null };
+    return { enabled, until, cluster: cluster ? { label: cluster.label, endsAt: cluster.endsAt } : null, awayOff: clash };
   }],
   ['GET', /^\/api\/away-presets$/, () => {
     const now = Date.now();
@@ -262,13 +278,26 @@ const routes = [
   }],
   ['POST', /^\/api\/away-mode$/, (m, body) => {
     const enabled = Boolean(body.enabled);
-    if (!enabled) { config.awayMode = { ...config.awayMode, enabled: false, from: null, to: null, label: null }; saveConfig(); return { enabled: false }; }
-    const { from, to, label } = body;
-    if (!from || !to || from > to) return demoError('A valid from/to date range is required');
-    config.awayMode = { ...config.awayMode, enabled: true, from, to, label: label ?? null };
-    config.guestMode = { enabled: false, until: null }; // mutually exclusive
+    if (!enabled) { config.awayMode = { ...config.awayMode, enabled: false, from: null, to: null, start: null, end: null, label: null }; saveConfig(); return { enabled: false }; }
+    const { label } = body;
+    let { from, to } = body;
+    // opt-in explicit leave/return times (same rules as the real server)
+    const start = body.start ?? null; const end = body.end ?? null;
+    if (start != null || end != null) {
+      const ok = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/;
+      // no end with a start: open-ended, weekday evenings included
+      if (!ok.test(start ?? '') || (end != null && (!ok.test(end) || start >= end))) return demoError('Pick a start and an end time, with the end after the start');
+      from = start.slice(0, 10); to = end != null ? end.slice(0, 10) : null;
+    }
+    if (!from || (to != null && from > to)) return demoError('A valid from/to date range is required');
+    const awayMode = { ...config.awayMode, enabled: true, from, to: to ?? null, start, end, label: label ?? null };
+    const gc = config.guestMode?.enabled ? guestCluster(config.guestMode.until) : null;
+    const clash = awayCovers(awayMode, gc);
+    if (clash && !body.replace) return { __status: 409, error: `Guest mode is on for ${gc.label}`, conflict: 'guest', label: gc.label };
+    config.awayMode = awayMode;
+    if (clash) config.guestMode = { enabled: false, until: null };
     saveConfig();
-    return { enabled: true, from, to, label: label ?? null };
+    return { enabled: true, from, to: to ?? null, start, end, label: label ?? null, guestOff: clash };
   }],
 
   ['GET', /^\/api\/latches$/, () => []],

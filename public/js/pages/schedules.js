@@ -2066,10 +2066,11 @@ function ruleEditor(rule, zones, scenes, onDelete, onDuplicate, inhOpts = {}) {
           }, `select !w-auto${uiAction() ? '' : ' !border-accent-400'}`),
           // no device picker until an action is chosen
           !uiAction() ? null : isScene()
-            // a long scene name must not stretch the native <select> off-screen
-            // (it can't wrap its selected text) — take a full row and ellipsize;
-            // the full name still shows in the open dropdown
-            ? select(scenes.map((s) => [s.id, s.name ?? s.id]), rule.action.sceneId, (v) => { rule.action.sceneId = v; }, 'select w-full min-w-0 truncate')
+            // sized to its content like the other pickers in this row; a long
+            // scene name is capped at the row's width (a native <select> can't
+            // wrap its selected text) and ellipsized, the full name still shows
+            // in the open dropdown
+            ? select(scenes.map((s) => [s.id, s.name ?? s.id]), rule.action.sceneId, (v) => { rule.action.sceneId = v; }, 'select !w-auto max-w-full min-w-0 truncate')
             : multiDeviceSelect(
               uiAction() === 'thermostat' ? thermostats : runMode ? autos
                 : uiAction() === 'callWebhook' ? webhooks : uiAction() === 'flash' ? flashZones : plainZones,
@@ -2223,18 +2224,6 @@ function ruleEditor(rule, zones, scenes, onDelete, onDuplicate, inhOpts = {}) {
             ? null
             : t().kind === 'zman'
             ? el('span', { class: 'inline-flex flex-wrap items-center gap-2' },
-              // Comparator FIRST (before / exactly at / after), unset until
-              // chosen. The hr+min boxes appear only once "before" or "after" is
-              // picked — "exactly at" needs no offset. Reads "1h 40m before
-              // sunset" / "exactly at sunset".
-              select([...(t().offsetMin == null ? [['', 'before / at / after…']] : []), ['before', 'before'], ['at', 'exactly at'], ['after', 'after']],
-                t().offsetMin == null ? '' : (t().offsetMin === 0 ? 'at' : t().offsetMin < 0 ? 'before' : 'after'),
-                (v) => {
-                  if (v === '') return;
-                  if (v === 'at') t().offsetMin = 0;
-                  else { const mag = Math.abs(t().offsetMin || 60); t().offsetMin = v === 'before' ? -mag : mag; }
-                  redraw();
-                }, `select !w-auto${t().offsetMin == null ? ' !border-accent-400' : ''}`),
               (t().offsetMin != null && t().offsetMin !== 0) && el('span', { class: 'inline-flex items-center gap-1.5' },
                 (() => {
                   const mag = () => Math.abs(t().offsetMin ?? 0);
@@ -2245,12 +2234,25 @@ function ruleEditor(rule, zones, scenes, onDelete, onDuplicate, inhOpts = {}) {
                     oninput: (e) => setMag(Number(hours.value === '--' ? 0 : hours.value) * 60 + (Math.abs(Number(e.target.value)) || 0)),
                   });
                   const hours = select(
-                    [['--', '--'], ...Array.from({ length: 12 }, (_, i) => [String(i + 1), String(i + 1)])],
+                    [['--', '0'], ...Array.from({ length: 12 }, (_, i) => [String(i + 1), String(i + 1)])],
                     mag() >= 60 ? String(Math.floor(mag() / 60)) : '--',
                     (v) => setMag((v === '--' ? 0 : Number(v)) * 60 + (Math.abs(Number(mins.value)) || 0)),
                     'select !w-auto');
                   return el('span', { class: 'inline-flex items-center gap-1.5' }, hours, 'hr', mins, 'min');
                 })()),
+              // The comparator (before / exactly at / after) starts unset and is
+              // what the user picks first; the hr+min boxes appear only once
+              // "before" or "after" is picked, "exactly at" needs no offset.
+              // They render IN FRONT of it so the row reads as a sentence:
+              // "1 hr 40 min before sunset" / "exactly at sunset".
+              select([...(t().offsetMin == null ? [['', 'before / at / after…']] : []), ['before', 'before'], ['at', 'exactly at'], ['after', 'after']],
+                t().offsetMin == null ? '' : (t().offsetMin === 0 ? 'at' : t().offsetMin < 0 ? 'before' : 'after'),
+                (v) => {
+                  if (v === '') return;
+                  if (v === 'at') t().offsetMin = 0;
+                  else { const mag = Math.abs(t().offsetMin || 60); t().offsetMin = v === 'before' ? -mag : mag; }
+                  redraw();
+                }, `select !w-auto${t().offsetMin == null ? ' !border-accent-400' : ''}`),
               select(ZMANIM, t().zman, (v) => {
                 t().zman = v;
                 // "chatzos of the night" means the coming night's midnight: a
