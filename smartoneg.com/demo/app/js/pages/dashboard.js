@@ -15,8 +15,18 @@ function countdown(target) {
 
 export async function dashboardPage() {
   const container = el('div', { class: 'space-y-5' });
+  draw.saving = false;
   await draw(container, true);
   pollWhileMounted(container, () => draw(container, false), 5000);
+
+  // away mode changed elsewhere (the banner's Turn off): show it at once
+  const onAwayChange = (e) => {
+    const { awayMode, away, done } = e.detail;
+    draw.saving = true;
+    draw(container, false, { settings: { awayMode: { ...draw.last?.settings?.awayMode, ...awayMode } }, health: { away } });
+    done.finally(() => { draw.saving = false; });
+  };
+  window.addEventListener('smartoneg:away-change', onAwayChange);
 
   // live device tiles via SSE
   const es = new EventSource('/api/devices/stream');
@@ -26,7 +36,7 @@ export async function dashboardPage() {
     if (badge) badge.replaceWith(levelBadgeFor(id, level, draw.zonesCache ?? []));
   };
   new MutationObserver((_, obs) => {
-    if (!document.body.contains(container)) { es.close(); obs.disconnect(); }
+    if (!document.body.contains(container)) { es.close(); obs.disconnect(); window.removeEventListener('smartoneg:away-change', onAwayChange); }
   }).observe(document.getElementById('app'), { childList: true, subtree: true });
 
   return container;
@@ -39,20 +49,39 @@ function levelBadgeFor(id, level, zones) {
   return node;
 }
 
-async function draw(container, firstLoad) {
+/**
+ * Render the dashboard. `optimistic` ({ settings, health } patches) re-renders
+ * at once from the last fetched data with a mode change applied, so a guest /
+ * away toggle shows on the click rather than a few round trips later; the
+ * real refresh follows when the server confirms.
+ */
+async function draw(container, firstLoad, optimistic = null) {
   // The 5s background poll must not reshuffle the dashboard under an open
-  // dialog. But the FIRST render is the page's initial paint and must always
-  // run — even if a modal is still closing (e.g. the schedules "discard
+  // dialog, or while a mode change is being saved (it would briefly show the
+  // old state). But the FIRST render is the page's initial paint and must
+  // always run — even if a modal is still closing (e.g. the schedules "discard
   // changes" confirm on the way here), or the page stays blank until the next
   // poll fires ~5s later.
-  if (!firstLoad && document.querySelector('#modal-root > *')) return;
-  const [health, clusters, zones, settings, compileRes] = await Promise.all([
-    api.get('/api/health'),
-    api.get(`/api/calendar?from=${todayISO()}&to=${localISO(new Date(Date.now() + 45 * 86400000))}`).catch(() => []),
-    api.get('/api/zones'),
-    api.get('/api/settings'),
-    firstLoad || !draw.lastCompile ? api.post('/api/compile').catch(() => null) : Promise.resolve(draw.lastCompile),
-  ]);
+  if (!firstLoad && !optimistic && (draw.saving || document.querySelector('#modal-root > *'))) return;
+  // a newer draw supersedes this one: a slow poll landing after an
+  // optimistic render must not paint the old state back
+  const gen = (draw.gen = (draw.gen ?? 0) + 1);
+  let health, clusters, zones, settings, compileRes, scenes, upcomingTimeline;
+  if (optimistic && draw.last) {
+    ({ health, clusters, zones, settings, compileRes, scenes, upcomingTimeline } = draw.last);
+    settings = { ...settings, ...optimistic.settings };
+    health = { ...health, ...optimistic.health };
+  } else {
+    [health, clusters, zones, settings, compileRes, scenes] = await Promise.all([
+      api.get('/api/health'),
+      api.get(`/api/calendar?from=${todayISO()}&to=${localISO(new Date(Date.now() + 45 * 86400000))}`).catch(() => []),
+      api.get('/api/zones'),
+      api.get('/api/settings'),
+      firstLoad || !draw.lastCompile ? api.post('/api/compile').catch(() => null) : Promise.resolve(draw.lastCompile),
+      api.get('/api/scenes').catch(() => []),
+    ]);
+    if (gen !== draw.gen) return;
+  }
   draw.lastCompile = compileRes;
   draw.zonesCache = zones;
   const now = Date.now();
@@ -150,6 +179,23 @@ async function draw(container, firstLoad) {
   const awayPaused = Boolean(settings.awayMode?.enabled && settings.awayMode?.pause); // "do nothing" away
   const awayScheduled = Boolean(health.away?.scheduled);
   const redrawModes = () => { draw.lastCompile = null; draw(container, true); };
+  // Show an away change on the click: the dashboard and banner flip now and
+  // the save runs behind. `save` resolves truthy when it took; on a failure
+  // or a declined guest-mode question, the banner goes back as it was. Either
+  // way a real refresh follows.
+  const awayNow = (awayMode, away, save) => {
+    const before = health.away ?? { active: false };
+    window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away } }));
+    draw.saving = true;
+    draw(container, false, { settings: { awayMode: { ...settings.awayMode, ...awayMode } }, health: { away } });
+    (async () => {
+      let ok = false;
+      try { ok = Boolean(await save()); } catch (err) { toast(err.message, 'error'); }
+      if (!ok) window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away: before } }));
+      draw.saving = false;
+      redrawModes();
+    })();
+  };
   // Guest and away mode run side by side. Only when both cover the SAME
   // Shabbos/Yom Tov does the server refuse (409) and say which: ask, then
   // retry with `replace` so the other mode is switched off.
@@ -179,7 +225,7 @@ async function draw(container, firstLoad) {
   //      in Home Assistant / HomeKit). On, it asks when you leave and get back.
   // A live summary says exactly what will happen; one button turns it on.
   const openAwayModal = async () => {
-    const { shabbosos = [], festivals = [] } = await api.get('/api/away-presets').catch(() => ({}));
+    const { shabbosos = [], festivals = [] } = await (draw.presets?.list ?? api.get('/api/away-presets').catch(() => ({})));
     const presets = [...shabbosos, ...festivals];
     const dayShift = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return localISO(d); };
     const nowHM = () => new Date().toTimeString().slice(0, 5);
@@ -296,11 +342,16 @@ async function draw(container, firstLoad) {
             : `Every Shabbos and Yom Tov from ${short(p.from)} on. Weekdays are left alone. It keeps running until you turn it off.`;
     };
 
-    const enable = async () => {
+    const enable = () => {
       const p = plan();
       if (typeof p === 'string') { toast(p, 'warn'); return false; }
       const { from, to, label, start, end } = p;
-      try {
+      const f = start ? start.slice(0, 10) : from;
+      const t = start ? (end ? end.slice(0, 10) : null) : to;
+      const in7 = localISO(new Date(Date.now() + 7 * 86400_000));
+      const away = { active: f <= in7, scheduled: f > in7, pause, label: label ?? null, from: f, to: t, start: start ?? null, end: end ?? null };
+      // the popup closes and the dashboard flips on the click; saving runs behind
+      awayNow({ enabled: true, pause, from: f, to: t, start: start ?? null, end: end ?? null, label: label ?? null }, away, async () => {
         const res = await postMode('/api/away-mode', start ? { enabled: true, pause, start, end, label } : { enabled: true, pause, from, to, label }, (l) => ({
           title: 'Turn off guest mode?',
           body: el('p', { class: 'text-[15px]' }, pause
@@ -309,18 +360,12 @@ async function draw(container, firstLoad) {
           confirmText: 'Turn on away mode',
         }));
         if (!res) return false; // kept guest mode
-        const f = start ? start.slice(0, 10) : from;
-        const t = start ? (end ? end.slice(0, 10) : null) : to;
         // short and to the point: the summary already said what will happen
         const when = awayTag({ label: label ?? null, from: f, to: t, start: start ?? null, end: end ?? null });
         toast(`Away mode is set${when ? `: ${when}` : ''}.${res.guestOff ? ' Guest mode is now off.' : ''}`, 'success', { ms: 5000 });
-        const in7 = localISO(new Date(Date.now() + 7 * 86400_000));
-        window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away: {
-          active: f <= in7, scheduled: f > in7, pause, label: label ?? null, from: f, to: t, start: start ?? null, end: end ?? null,
-        } } }));
-        redrawModes();
         return true;
-      } catch (err) { toast(err.message, 'error'); return false; }
+      });
+      return true;
     };
 
     prefillTimes();
@@ -340,19 +385,25 @@ async function draw(container, firstLoad) {
   };
   const toggleAway = async () => {
     if (awayEnabled) {
-      try {
+      awayNow({ enabled: false }, { active: false, scheduled: false }, async () => {
         await api.post('/api/away-mode', { enabled: false });
         toast('Away mode off, back to your regular schedule.', 'info');
-        window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away: { active: false } } }));
-        redrawModes();
-      } catch (err) { toast(err.message, 'error'); }
+        return true;
+      });
     } else { openAwayModal(); }
   };
 
   // upcoming planned actions for the featured cluster
-  const upcomingTimeline = featured
-    ? await api.get(`/api/timeline?date=${featured.days[0].date}`).catch(() => null) : null;
-  const scenes = await api.get('/api/scenes').catch(() => []);
+  if (!optimistic) {
+    upcomingTimeline = featured
+      ? await api.get(`/api/timeline?date=${featured.days[0].date}`).catch(() => null) : null;
+    if (gen !== draw.gen) return;
+    draw.last = { health, clusters, zones, settings, compileRes, scenes, upcomingTimeline };
+    // the away popup's Shabbos list, fetched ahead so "Set up" opens at once
+    if (!draw.presets || Date.now() - draw.presets.at > 10 * 60_000) {
+      draw.presets = { at: Date.now(), list: api.get('/api/away-presets').catch(() => ({})) };
+    }
+  }
 
   mount(clear(container),
     pageHeader('Dashboard'),

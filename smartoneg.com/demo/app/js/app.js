@@ -279,9 +279,15 @@ function awayBanner() {
 
 /** Turn off away mode from its banner (mirrors the dashboard toggle). */
 async function exitAwayMode() {
-  optimisticBanner({ away: { active: false, scheduled: false } });
+  const away = { active: false, scheduled: false };
+  optimisticBanner({ away });
+  const saved = api.post('/api/away-mode', { enabled: false });
+  // the page underneath (the dashboard's away card) flips with the banner
+  window.dispatchEvent(new CustomEvent('smartoneg:away-change', {
+    detail: { awayMode: { enabled: false }, away, done: saved.catch(() => {}) },
+  }));
   try {
-    await api.post('/api/away-mode', { enabled: false });
+    await saved;
     toast('Away mode off, back to your regular schedule.', 'info');
   } catch (err) { toast(err.message, 'error'); }
   await refreshShell();
