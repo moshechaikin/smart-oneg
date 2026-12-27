@@ -223,13 +223,14 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
   const buildTimeline = (cfg, { date, forceGuest, forceGuestOff, forceAway, forceAwayOff, schedules }) => {
     const calendar = calendarFor(cfg);
     const clusters = calendar.clusters(date, date);
+    const awayMode = forceAway
+      ? { ...cfg.awayMode, enabled: true, from: date, to: date, start: null, end: null }
+      : (cfg.awayMode?.enabled && !forceAwayOff ? cfg.awayMode : null);
     const compiler = new TimelineCompiler({
       calendar, sceneRepo: new SceneRepository(cfg.scenes), schedules,
       guestMode: forceGuest || (!forceGuestOff && (cfg.guestMode?.enabled ?? false)),
       guestUntil: forceGuest ? null : (cfg.guestMode?.until ? new Date(cfg.guestMode.until).getTime() : null),
-      awayMode: forceAway
-        ? { ...cfg.awayMode, enabled: true, from: date, to: date, start: null, end: null }
-        : (cfg.awayMode?.enabled && !forceAwayOff ? cfg.awayMode : null),
+      awayMode,
       zones: cfg.zones,
     });
     // Two days before the date to five after, from the house's LOCAL midnight
@@ -247,7 +248,12 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
     // clusters have guest rules? Drives the "show guest overlay" toggle so it
     // only appears when applicable.
     const guestAvailable = clusters.some((c) => c.days.some((d) => schedules?.[d.dayType]?.guest?.rules?.length > 0));
-    return { date, clusters, actions: allActions, report, conflicts, guestAvailable };
+    // Whether away mode shaped this preview, so any page showing it can say so
+    // (the calendar modal opens any Shabbos, not just the dashboard's next one)
+    const away = awayMode && awayClusters(awayMode, clusters, cfg.location.tzid).length
+      ? { pause: Boolean(awayMode.pause), weekdays: Boolean(awayMode.start) }
+      : null;
+    return { date, clusters, actions: allActions, report, conflicts, guestAvailable, away };
   };
 
   // date + guest/away flags shared by the timeline GET and POST.

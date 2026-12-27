@@ -251,10 +251,14 @@ describe('API', () => {
     // the covered Shabbos itself is still shown as away mode runs it
     const covered = (await request(app).get('/api/timeline?date=2027-01-02').expect(200)).body;
     expect(ruleIds(covered).has('away-motzei-off')).toBe(true);
+    // ...and says so, for the calendar modal's away note; this Shabbos is before the trip
+    expect(covered.away).toEqual({ pause: false, weekdays: true });
+    expect((await request(app).get('/api/timeline?date=2026-12-26').expect(200)).body.away).toBeNull();
     // the schedule editor's view: the rules as written, no away mode at all
     const plain = (await request(app).get('/api/timeline?date=2027-01-02&away=0').expect(200)).body;
     expect([...ruleIds(plain)].some((id) => String(id).startsWith('away-'))).toBe(false);
     expect(plain.actions.filter((a) => a.level === 100)).toHaveLength(4);
+    expect(plain.away).toBeNull();
   });
 
   it('manual command during an active cluster demands explicit confirmation', async () => {

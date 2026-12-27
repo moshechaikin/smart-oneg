@@ -192,7 +192,9 @@ export function timelineView(actions, {
     return groups;
   };
 
-  const trigOf = (a) => (a.source?.trigger ? zmanOffsetLabel(a.source.trigger.zman, a.source.trigger.offsetMin) : null);
+  // away mode retimes some actions; those read "away mode", never the rule's zman
+  const trigOf = (a) => (a.source?.awayMoved ? 'away mode'
+    : a.source?.trigger ? zmanOffsetLabel(a.source.trigger.zman, a.source.trigger.offsetMin) : null);
 
   const HVAC_LABEL = { heat: 'Heat', cool: 'Cool', heat_cool: 'Heat / Cool', auto: 'Auto', off: 'Off', dry: 'Dry', fan_only: 'Fan only' };
   const modeLabel = (m) => (m ?? '').replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());

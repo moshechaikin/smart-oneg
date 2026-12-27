@@ -263,6 +263,16 @@ export function applyAwayMode(actions, {
           if (off.expiresAt !== undefined) off.expiresAt = off.at + AWAY_ACTION_GRACE_MS;
         }
       }
+      // an action away mode moved (or added, like the bedtime OFF, which copies
+      // its ON's source) no longer runs "at havdalah" or any zman its rule
+      // named: drop that label so a preview can't pair a 10:09 AM time with
+      // "at havdalah", and mark it as away mode's timing instead
+      for (let k = 0; k < moved.length; k++) {
+        if ((k >= seg.length || moved[k].at !== seg[k].at) && moved[k].source) {
+          const { trigger, ...rest } = moved[k].source;
+          moved[k].source = { ...rest, awayMoved: true };
+        }
+      }
       out.push(...moved);
       prevEnd = moved[moved.length - 1].at;
     }

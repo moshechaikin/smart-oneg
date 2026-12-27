@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { el, clear, mount, fmtDateTime, fmtTime, modal, pageHeader, localISO, todayISO, variantLabel } from '../ui.js';
 import { icon } from '../icons.js';
-import { timelineView, clusterDayLabels, guestOverlayToggle, guestPreviewNote } from '../components/timeline.js';
+import { timelineView, clusterDayLabels, guestOverlayToggle, guestPreviewNote, awayPreviewNote } from '../components/timeline.js';
 import { pdfSplitButton } from '../components/pdf-buttons.js';
 
 let viewYear; let viewMonth; // 0-based
@@ -313,10 +313,14 @@ async function showCluster(cluster) {
             // only when guest rules exist for a day-type in this cluster
             tl.guestAvailable && guestOverlayToggle(guestShown, () => { guestShown = !guestShown; renderPlanned(); })),
           guestShown && tl.actions.some((a) => a.source?.guest) && guestPreviewNote({ forced: !guestLive }),
+          // away mode covers this Shabbos/Yom Tov: say the times are its own
+          tl.away && awayPreviewNote(tl.away),
           // pin day headings under the modal's own sticky title (z-10): z-[5]
           // sits above the timeline rows (which are relative/z-auto and come
           // later in tree order) but below the title; top-16 clears the title.
-          timelineView(tl.actions, { zones, scenes, dayLabels: clusterDayLabels(cluster), stickyHeaders: 'sticky top-16 z-[5]' }));
+          // a paused Shabbos is empty on purpose: the note says so, no "build rules" nudge
+          !(tl.away?.pause && tl.actions.length === 0)
+            && timelineView(tl.actions, { zones, scenes, dayLabels: clusterDayLabels(cluster), stickyHeaders: 'sticky top-16 z-[5]' }));
       };
       renderPlanned();
       return plannedBox;

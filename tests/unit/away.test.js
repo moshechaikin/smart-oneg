@@ -103,6 +103,26 @@ describe('applyAwayMode', () => {
     expect(eveDur).toBeGreaterThan(90 * 60_000);        // evening kept most of its 1h45
   });
 
+  it('an action away mode retimes drops its zman label; untouched ones keep it', () => {
+    const sunsetMs = () => at('2025-07-05', '20:30');
+    const havdalah = { zman: 'havdalah', offsetMin: 0 };
+    const acts = [
+      { at: at('2025-07-05', '09:11'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'morningOn', trigger: { zman: 'sunrise', offsetMin: 0 } } },
+      { at: at('2025-07-05', '21:20'), zone: 2, level: 0, type: 'setLevel', source: { ruleId: 'motzeiOff', trigger: havdalah, label: 'End of Shabbos' } },
+      { at: at('2025-07-05', '21:20'), zone: 9, level: 0, type: 'setLevel', source: { ruleId: 'fridgeOff', trigger: havdalah } }, // appliance: untouched
+    ];
+    const out = byRule(applyAwayMode(acts, { ...opts, sunsetMs, awayMode: { ...base, jitterMin: 0 } }));
+    // the daytime cap pulled the havdalah OFF to the morning: it's no longer "at havdalah"
+    expect(out.motzeiOff.at).toBeLessThan(at('2025-07-05', '12:00'));
+    expect(out.motzeiOff.source.trigger).toBeUndefined();
+    expect(out.motzeiOff.source).toMatchObject({ awayMoved: true, label: 'End of Shabbos', ruleId: 'motzeiOff' });
+    // the ON kept its time (no jitter), so it keeps its label
+    expect(out.morningOn.at).toBe(at('2025-07-05', '09:11'));
+    expect(out.morningOn.source.trigger).toEqual({ zman: 'sunrise', offsetMin: 0 });
+    expect(out.fridgeOff.source.trigger).toEqual(havdalah);
+    expect(acts[1].source.trigger).toEqual(havdalah); // the input isn't mutated
+  });
+
   it('drops turn-ONs that land in quiet hours', () => {
     const acts = [
       { at: at('2025-07-05', '03:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'lateOn' } },
@@ -333,6 +353,23 @@ describe('applyAwayMode', () => {
         expect(off).toBeDefined();
         expect(off.at).toBeLessThanOrEqual(at('2025-07-05', '23:15'));
       }
+    });
+
+    it('away mode\'s bedtime OFF doesn\'t borrow its ON\'s zman label', () => {
+      // the bedtime OFF copies its ON's source; "at havdalah" must not come along
+      const trigger = { zman: 'havdalah', offsetMin: 10 };
+      const acts = [{ at: at('2025-07-05', '21:40'), zone: 3, level: 100, type: 'setLevel', source: { ruleId: 'motzei', clusterId: 'c1', trigger } }];
+      let checked = 0;
+      for (const seed of 'abcdefgh') {
+        const out = applyAwayMode(acts.map((a) => ({ ...a })), { ...wOpts, awayMode: { ...win, seed, varyPct: 0 } });
+        const off = out.find((a) => a.source.ruleId === 'away-bedtime-off');
+        if (!off) continue;
+        expect(off.source.trigger).toBeUndefined();
+        expect(off.source.awayMoved).toBe(true);
+        checked++;
+      }
+      expect(checked).toBeGreaterThan(0);
+      expect(acts[0].source.trigger).toEqual(trigger); // the input isn't mutated
     });
 
     it('a weekday rule is never jittered into Shabbos', () => {
