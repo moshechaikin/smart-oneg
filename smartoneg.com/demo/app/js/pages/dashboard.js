@@ -147,6 +147,7 @@ async function draw(container, firstLoad) {
   // "scheduled" (a banner, not an ON card).
   const awayEnabled = Boolean(settings.awayMode?.enabled);
   const awayActive = Boolean(health.away?.active);
+  const awayPaused = Boolean(settings.awayMode?.enabled && settings.awayMode?.pause); // "do nothing" away
   const awayScheduled = Boolean(health.away?.scheduled);
   const redrawModes = () => { draw.lastCompile = null; draw(container, true); };
   // Guest and away mode run side by side. Only when both cover the SAME
@@ -169,10 +170,13 @@ async function draw(container, firstLoad) {
     }
   };
 
-  // Away mode setup: two independent questions, so no choice hides another.
+  // Away mode setup:
+  //   0. What SmartOneg does: make the house look lived-in, or do nothing at
+  //      all (a secure building, or Home Assistant handles leaving). Starts on
+  //      whichever was chosen last time.
   //   1. How long: one Shabbos/Yom Tov, a date range, or until I turn it off.
-  //   2. Also light up the house on weeknights? (opt-in; most people run weekdays in Home
-  //      Assistant / HomeKit). On, it asks when you leave and get back.
+  //   2. Also light up the house on weeknights? (opt-in, lived-in only; most people run weekdays
+  //      in Home Assistant / HomeKit). On, it asks when you leave and get back.
   // A live summary says exactly what will happen; one button turns it on.
   const openAwayModal = async () => {
     const { shabbosos = [], festivals = [] } = await api.get('/api/away-presets').catch(() => ({}));
@@ -181,6 +185,7 @@ async function draw(container, firstLoad) {
     const nowHM = () => new Date().toTimeString().slice(0, 5);
     const short = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
+    let pause = Boolean(settings.awayMode?.pause); // "do nothing" instead of lived-in
     let mode = presets.length ? 'one' : 'dates'; // 'one' | 'dates' | 'open'
     let presetIdx = 0;
     const preset = () => presets[presetIdx];
@@ -210,16 +215,27 @@ async function draw(container, firstLoad) {
     }, label));
     const seg = el('div', { class: `grid ${MODES.length === 3 ? "grid-cols-3" : "grid-cols-2"} gap-1 rounded-full bg-stone-100 dark:bg-white/[0.06] p-1`, role: 'group', 'aria-label': 'How long' }, segBtns);
 
+    // ── 0. what SmartOneg does while you're away ──
+    const KINDS = [[false, 'Make it look lived-in'], [true, 'Do nothing']];
+    const kindBtns = KINDS.map(([p, label]) => el('button', {
+      type: 'button', 'aria-pressed': 'false', class: segBtns[0].className,
+      onclick: () => { pause = p; sync(); },
+    }, label));
+    const kindSeg = el('div', { class: 'grid grid-cols-2 gap-1 rounded-full bg-stone-100 dark:bg-white/[0.06] p-1', role: 'group', 'aria-label': 'While you\'re away' }, kindBtns);
+    const kindHint = el('p', { class: 'hint' });
+
     // ── 2. weekday evenings (opt-in) ──
     const xStart = el('input', { class: 'input !w-auto', type: 'datetime-local', 'aria-label': 'Leaving', oninput: () => sync() });
     const xEnd = el('input', { class: 'input !w-auto', type: 'datetime-local', 'aria-label': 'Back', oninput: () => sync() });
     const backLabel = el('span', { class: 'label !mb-0' }, 'Back');
     const timesRow = el('div', { class: 'grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2 ml-8' },
       el('span', { class: 'label !mb-0' }, 'Leaving'), xStart, backLabel, xEnd);
+    const weekdaysBox = el('div', {});
     const weekdays = checkRow('Also light up the house on weeknights', {
       hint: 'While you\'re away, a few lights turn on, dimmed, around sunset each weeknight, a different mix of rooms every night, and go off by bedtime, so the house looks lived-in all week. Lights that are already on, like ones another automation runs, are never touched. Leave this off to only run your lights on Shabbos and Yom Tov.',
       onchange: () => { prefillTimes(); sync(); },
     });
+    weekdaysBox.append(weekdays.node, timesRow);
     // leave/back follow whatever "how long" says; the user can adjust them after
     const prefillTimes = () => {
       if (mode === 'one' && preset()) {
@@ -237,7 +253,7 @@ async function draw(container, firstLoad) {
     const summary = el('div', { class: 'rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/30 px-3.5 py-3 text-[14px] text-indigo-950 dark:text-indigo-100' });
     // returns the request, or an error string when the form isn't valid yet
     const plan = () => {
-      if (weekdays.input.checked) {
+      if (weekdays.input.checked && !pause) {
         if (!xStart.value) return 'Pick when you leave.';
         if (mode !== 'open' && (!xEnd.value || xEnd.value <= xStart.value)) return 'Pick when you get back, after you leave.';
         return { start: xStart.value, end: mode === 'open' ? null : xEnd.value, label: mode === 'one' ? preset()?.label ?? null : null };
@@ -247,7 +263,12 @@ async function draw(container, firstLoad) {
       return oFrom.value ? { from: oFrom.value, to: null, label: null } : 'Pick a start date.';
     };
     const sync = () => {
-      const wk = weekdays.input.checked;
+      const wk = weekdays.input.checked && !pause; // weeknights are a lived-in extra
+      kindBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(KINDS[k][0] === pause)));
+      kindHint.textContent = pause
+        ? 'SmartOneg does nothing on those days: no schedules, reminders or Child Lock, and it won\'t trigger or turn off Home Assistant automations. Anything Home Assistant runs on its own still works.'
+        : 'Your lights run a randomized version of your own schedule: times shifted a little, evenings kept lit, days only briefly, so the house looks lived-in. Lights go off after havdalah.';
+      weekdaysBox.classList.toggle('hidden', pause);
       segBtns.forEach((b, k) => b.setAttribute('aria-pressed', String(MODES[k][0] === mode)));
       for (const [m, node] of Object.entries(panels)) {
         // with weekday evenings on, the leave/back times replace plain dates
@@ -258,6 +279,14 @@ async function draw(container, firstLoad) {
       xEnd.classList.toggle('hidden', mode === 'open');
       const p = plan();
       if (typeof p === 'string') { summary.textContent = p; return; }
+      if (pause) {
+        summary.textContent = mode === 'one'
+          ? `${p.label}: SmartOneg does nothing, erev and Motzei included. Away mode turns itself off after havdalah.`
+          : p.to
+            ? `Every Shabbos and Yom Tov from ${short(p.from)} to ${short(p.to)}: SmartOneg does nothing, erev and Motzei included. Away mode turns itself off after the last one.`
+            : `Every Shabbos and Yom Tov from ${short(p.from)} on: SmartOneg does nothing, erev and Motzei included, until you turn it off.`;
+        return;
+      }
       summary.textContent = p.start
         ? `From ${fmtLocalDT(p.start)}${p.end ? ` to ${fmtLocalDT(p.end)}` : ' on, until you turn it off'}. Shabbos and Yom Tov run your schedule, randomized. On the evenings in between, rooms around the house turn on, dimmed, as it gets dark, and go off by bedtime.${p.end ? ' When you get back, the lights away mode turned on go off and it turns itself off. Anything you switch on or change yourself is left alone.' : ' Turning it off turns off the lights it turned on, except ones you changed yourself.'}`
         : mode === 'one'
@@ -272,9 +301,11 @@ async function draw(container, firstLoad) {
       if (typeof p === 'string') { toast(p, 'warn'); return false; }
       const { from, to, label, start, end } = p;
       try {
-        const res = await postMode('/api/away-mode', start ? { enabled: true, start, end, label } : { enabled: true, from, to, label }, (l) => ({
+        const res = await postMode('/api/away-mode', start ? { enabled: true, pause, start, end, label } : { enabled: true, pause, from, to, label }, (l) => ({
           title: 'Turn off guest mode?',
-          body: el('p', { class: 'text-[15px]' }, `Guest mode is on for ${l}, and this away window covers it too. Away mode makes the house look lived-in while it's empty, so turning it on turns guest mode off.`),
+          body: el('p', { class: 'text-[15px]' }, pause
+            ? `Guest mode is on for ${l}, and you're asking SmartOneg to do nothing then, so turning away mode on turns guest mode off.`
+            : `Guest mode is on for ${l}, and this away window covers it too. Away mode makes the house look lived-in while it's empty, so turning it on turns guest mode off.`),
           confirmText: 'Turn on away mode',
         }));
         if (!res) return false; // kept guest mode
@@ -285,7 +316,7 @@ async function draw(container, firstLoad) {
         toast(`Away mode is set${when ? `: ${when}` : ''}.${res.guestOff ? ' Guest mode is now off.' : ''}`, 'success', { ms: 5000 });
         const in7 = localISO(new Date(Date.now() + 7 * 86400_000));
         window.dispatchEvent(new CustomEvent('smartoneg:optimistic-banner', { detail: { away: {
-          active: f <= in7, scheduled: f > in7, label: label ?? null, from: f, to: t, start: start ?? null, end: end ?? null,
+          active: f <= in7, scheduled: f > in7, pause, label: label ?? null, from: f, to: t, start: start ?? null, end: end ?? null,
         } } }));
         redrawModes();
         return true;
@@ -297,9 +328,9 @@ async function draw(container, firstLoad) {
     modal({
       title: 'Away for Shabbos / Yom Tov?',
       body: el('div', { class: 'space-y-4 text-[15px] -mt-2' },
-        el('p', { class: 'hint' }, 'Your lights run a randomized version of your own schedule: times shifted a little, evenings kept lit, days only briefly, so the house looks lived-in. Lights go off after havdalah.'),
+        el('div', { class: 'space-y-2.5' }, el('div', { class: 'label' }, 'While you\'re away'), kindSeg, kindHint),
         el('div', { class: 'space-y-2.5' }, el('div', { class: 'label' }, 'How long are you away?'), seg, ...Object.values(panels)),
-        el('div', {}, weekdays.node, timesRow),
+        weekdaysBox,
         summary),
       confirmText: 'Turn on away mode',
       onConfirm: enable,
@@ -344,8 +375,8 @@ async function draw(container, firstLoad) {
       statusCard('server', 'Instance', health.role === 'primary' ? 'Primary' : (health.failoverActive ? 'Standby · ACTIVE' : 'Standby · Inactive'),
         health.role === 'primary' || !health.failoverActive ? 'ok' : 'warn'),
       statusCard('kiddush', 'Shabbos / Yom Tov', active ? 'In progress' : 'Not active', active ? 'warn' : 'ok'),
-      statusCard('lock', 'Child Lock', settings.enforcement.enabled && zones.some((z) => z.enforce)
-        ? 'Watching switches' : 'Off', 'ok', 'Reverses manual switch presses during Shabbos/Yom Tov so children can\u2019t change the lights')),
+      statusCard('lock', 'Child Lock', !(settings.enforcement.enabled && zones.some((z) => z.enforce)) ? 'Off'
+        : awayActive && awayPaused ? 'Off while away' : 'Watching switches', 'ok', 'Reverses manual switch presses during Shabbos/Yom Tov so children can\u2019t change the lights')),
 
     // guest + away modes, side by side (2-col desktop, stacked on mobile)
     el('div', { class: 'grid sm:grid-cols-2 gap-3' },
@@ -355,8 +386,8 @@ async function draw(container, firstLoad) {
           el('span', { class: guestOn ? 'text-sky-600' : 'text-stone-400' }, icon('users', 'w-6 h-6')),
           el('div', { class: 'font-semibold text-[16px]' }, `Guest mode ${guestOn ? 'is ON' : 'is off'}`)),
         el('div', { class: 'hint flex-1' }, guestOn
-          ? 'Guest rules override the regular schedule for the devices they name. Turns off automatically after this Shabbos/Yom Tov.'
-          : 'Override the regular schedule for specific devices, just for the next Shabbos/Yom Tov.'),
+          ? 'Guest rules run this Shabbos/Yom Tov. Turns off after havdalah.'
+          : 'Override the schedule for some devices, just for the next Shabbos/Yom Tov.'),
         el('button', {
           class: `${guestOn ? 'btn' : 'btn-secondary'} btn-sm w-full sm:w-auto sm:self-start`,
           onclick: async () => {
@@ -392,11 +423,13 @@ async function draw(container, firstLoad) {
           // preset labels already embed the date (e.g. "Shabbos · Oct 10"); only
           // fall back to the raw range for a custom window, so it never doubles up
           awayTag(settings.awayMode)),
-        el('div', { class: 'hint flex-1' }, awayActive
-          ? `Simulating presence${settings.awayMode?.start ? ' on Shabbos/Yom Tov and the evenings around it' : ''}, evenings kept lit longer, brief during the day. ${settings.awayMode?.to ? 'Lights go off and away mode turns off automatically when the window ends.' : 'Runs until you turn it off.'}`
+        el('div', { class: 'hint flex-1' }, awayActive && settings.awayMode?.pause
+          ? 'Paused: SmartOneg does nothing on Shabbos/Yom Tov.'
+          : awayActive
+          ? `Lights simulate presence on Shabbos/Yom Tov${settings.awayMode?.start ? ' and weekday evenings' : ''}.`
           : awayScheduled
-            ? 'Scheduled. Your lights run as usual until then, and away mode starts on its own.'
-            : 'Away for Shabbos/Yom Tov? Make your lights look lived-in (a randomized version of your own schedule).'),
+            ? 'Starts on its own. Everything runs as usual until then.'
+            : 'Away for Shabbos/Yom Tov? Make the house look lived-in, or pause SmartOneg.'),
         el('button', {
           class: `${awayEnabled ? 'btn' : 'btn-secondary'} btn-sm w-full sm:w-auto sm:self-start`,
           onclick: toggleAway,
@@ -436,9 +469,13 @@ async function draw(container, firstLoad) {
     // planned schedule for the featured cluster
     featured && upcomingTimeline && el('div', { class: 'card' },
       el('div', { class: 'section-title !mb-4' }, icon('clock'), `Planned for ${featured.label}`),
-      awayActive && awayPreviewNote(),
+      // (a pause note only when this Shabbos is actually paused, i.e. compiles to nothing)
+      awayActive && (!awayPaused || upcomingTimeline.actions.length === 0)
+        && awayPreviewNote({ weekdays: Boolean(settings.awayMode?.start), pause: awayPaused }),
       guestOn && upcomingTimeline.actions.some((a) => a.source?.guest) && guestPreviewNote(),
-      timelineView(upcomingTimeline.actions, { zones, scenes, dayLabels: clusterDayLabels(featured), stickyHeaders: 'sticky-below-header z-10' })),
+      // a paused Shabbos is empty on purpose: no "build rules" nudge under the note
+      !(awayActive && awayPaused && upcomingTimeline.actions.length === 0)
+        && timelineView(upcomingTimeline.actions, { zones, scenes, dayLabels: clusterDayLabels(featured), stickyHeaders: 'sticky-below-header z-10' })),
 
     // warnings — things that are actually wrong and want fixing
     warnings.length > 0 && el('div', { id: 'schedule-warnings', class: 'card border-accent-300 dark:border-accent-600/50 scroll-mt-24' },

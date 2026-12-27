@@ -44,13 +44,18 @@ export function guestOverlayToggle(on, onToggle) {
   }, icon('users', 'w-3.5 h-3.5'), on ? 'Hide guest overlay' : 'Show guest overlay');
 }
 
-/** A chip to sit above a timeline when away (presence-simulation) mode shapes it. */
-export function awayPreviewNote() {
+/** A chip to sit above a timeline when away (presence-simulation) mode shapes it.
+ *  `weekdays`: the away window also lights weekday evenings, which a Shabbos /
+ *  Yom Tov preview leaves out, so say they still happen. */
+export function awayPreviewNote({ weekdays = false, pause = false } = {}) {
   return el('div', {
     class: 'flex items-center gap-2 mb-3 w-fit max-w-full rounded-xl px-3 py-2 text-[14px] font-medium '
       + 'bg-indigo-50 text-indigo-700 border border-indigo-200 dark:bg-indigo-500/10 dark:text-indigo-300 dark:border-indigo-500/30',
   }, icon('plane', 'w-4 h-4 shrink-0'),
-    el('span', {}, 'Away mode: this is the presence-simulated schedule (evenings kept lit longer, brief by day, times jittered).'));
+    pause
+      ? el('span', {}, 'Away mode: SmartOneg is paused, so nothing runs this Shabbos/Yom Tov.')
+      : el('span', {}, 'Away mode: this is the presence-simulated schedule (evenings kept lit longer, brief by day, times jittered).',
+        weekdays ? ' Weekday evenings in your away window get simulated lights too; they aren’t listed here.' : ''));
 }
 
 /**

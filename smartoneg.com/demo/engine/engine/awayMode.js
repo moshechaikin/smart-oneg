@@ -70,6 +70,29 @@ export function awayLastActionAt(awayMode, clusters = [], tzid = 'UTC') {
 }
 
 /**
+ * Pause ("do nothing while I'm away"): does this action belong to what the
+ * pause covers? Everything a covered Shabbos / Yom Tov would do, its erev and
+ * Motzei rules included (they carry its clusterId), plus, with explicit times,
+ * anything inside the window.
+ */
+function pausedBy(a, covered, win) {
+  if (win && a.at >= win.start && a.at <= win.end) return true;
+  return covered.some((c) => (c.id != null && a.source?.clusterId != null
+    ? a.source.clusterId === c.id
+    : a.at >= c.startsAt.getTime() && a.at <= c.endsAt.getTime()));
+}
+
+/**
+ * Is this Shabbos / Yom Tov paused by away mode? Then nothing runs on it,
+ * Child Lock included: a light someone (or a Home Assistant automation)
+ * changes is left as it is.
+ */
+export function isPausedCluster(awayMode, cluster, tzid = 'UTC') {
+  if (!awayMode?.enabled || !awayMode.pause || !awayMode.from || !cluster) return false;
+  return awayClusters(awayMode, [cluster], tzid).length > 0;
+}
+
+/**
  * "Away" presence-simulation transform over a compiled action list.
  *
  * Layers bounded, seeded randomness on the user's OWN schedule so the house
@@ -128,6 +151,7 @@ export function applyAwayMode(actions, {
   const localDate = (ms) => DateTime.fromMillis(ms, { zone: tzid }).toFormat('yyyy-MM-dd');
   const covered = awayClusters(cfg, clusters, tzid);
   const coveredById = new Map(covered.filter((c) => c.id != null).map((c) => [c.id, c]));
+  if (cfg.pause) return actions.filter((a) => !pausedBy(a, covered, win));
   // every Shabbos / Yom Tov in view, covered or not (assurClusters, when
   // given, is the full list for the range; clusters may be a subset)
   const assur = [...clusters, ...(assurClusters ?? [])].map((c) => [c.startsAt.getTime(), c.endsAt.getTime()]);
