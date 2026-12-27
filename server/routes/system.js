@@ -159,7 +159,7 @@ export function healthHandler({ configStore, stateStore, devices, failover, sche
         // `to: null` is open-ended — it never stops being live on its own
         const live = !am.to || am.to >= today;
         return {
-          active: live && am.from <= in7, scheduled: live && am.from > in7,
+          active: live && am.from <= in7, scheduled: live && am.from > in7, pause: Boolean(am.pause),
           label: am.label ?? null, from: am.from, to: am.to, start: am.start ?? null, end: am.end ?? null,
         };
       })(),

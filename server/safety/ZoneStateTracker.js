@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { followsOwnProgram } from '../engine/zoneKinds.js';
 
 const ECHO_WINDOW_MS = 5000;
 const LEVEL_TOLERANCE = 1; // dimmer reports 74.99 for a commanded 75
@@ -17,9 +18,10 @@ const LEVEL_TOLERANCE = 1; // dimmer reports 74.99 for a commanded 75
  * Events: 'deviation' { zone, reported, expected }
  */
 export class ZoneStateTracker extends EventEmitter {
-  constructor({ stateStore, logger = null }) {
+  constructor({ stateStore, configStore = null, logger = null }) {
     super();
     this.state = stateStore;
+    this.config = configStore; // zone kinds (optional: without it every zone is a plain level)
     this.log = logger;
     this.pendingEchoes = new Map(); // zoneId -> [{ level, until }]
     // zoneId -> "reported:expected" last logged, so an unchanged standing
@@ -91,7 +93,8 @@ export class ZoneStateTracker extends EventEmitter {
     this.pendingEchoes.delete(id);
 
     const expected = z.expectedLevel;
-    if (expected !== undefined && Math.abs(level - expected) > LEVEL_TOLERANCE) {
+    const zoneCfg = this.config?.get().zones?.find((c) => c.id === id);
+    if (expected !== undefined && Math.abs(level - expected) > LEVEL_TOLERANCE && !followsOwnProgram(zoneCfg, expected)) {
       // Log once per distinct deviation; the emit stays unconditional so
       // enforcement sees every report (its counting/correction is unchanged).
       const sig = `${level}:${expected}`;

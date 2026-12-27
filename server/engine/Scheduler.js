@@ -9,7 +9,7 @@ import { blinkLevels } from '../devices/DeviceBus.js';
 import { ZoneLock } from './ZoneLock.js';
 import { driveZone } from './driveZone.js';
 import { isMomentary } from './zoneKinds.js';
-import { awayLastActionAt } from './awayMode.js';
+import { awayLastActionAt, isPausedCluster } from './awayMode.js';
 
 const HORIZON_PAST_MS = 24 * 3600_000;
 const HORIZON_FUTURE_MS = 72 * 3600_000;
@@ -379,7 +379,7 @@ export class Scheduler extends EventEmitter {
     const awayEnd = this.canAct() ? this.#awayExpiresAt(cfg) : null;
     if (awayEnd != null && realNow > awayEnd) {
       this.log?.info('away mode window elapsed — turning it off');
-      this.notifier?.send('away-mode-off', {});
+      this.notifier?.send('away-mode-off', { pause: Boolean(cfg.awayMode?.pause) });
       this.config.update({ awayMode: { enabled: false, from: null, to: null, start: null, end: null, label: null } });
       return;
     }
@@ -541,7 +541,9 @@ export class Scheduler extends EventEmitter {
       if (this.#changedByHand(zone)) return { go: false, release: true };
       return { go: true, release: true };
     }
-    if (!this.config.get().awayMode?.enabled) return { go: true };
+    // paused away mode simulates nothing, so it owns no lights either
+    const am = this.config.get().awayMode;
+    if (!am?.enabled || am.pause) return { go: true };
     if (action.level > 0) return { go: true, own: !isOn || owned };
     return { go: true, release: true };
   }
@@ -718,7 +720,12 @@ export class Scheduler extends EventEmitter {
     const becameActive = active && active.id !== this.#lastActiveClusterId;
     this.#lastActiveClusterId = active?.id ?? null;
     this.state.get().activeClusterId = timeActive?.id ?? null;
-    this.enforcement.setActiveCluster(active, active ? enforceFrom : null);
+    // Away mode paused this Shabbos / Yom Tov ("do nothing while I'm away"):
+    // Child Lock stays off and there is no catch-up, so nothing is corrected
+    // back to a schedule that isn't running.
+    const cfg = this.config.get();
+    const paused = isPausedCluster(cfg.awayMode, active, cfg.location?.tzid);
+    this.enforcement.setActiveCluster(paused ? null : active, active && !paused ? enforceFrom : null);
 
     // Child Lock catch-up: erev is enforcement-free by design, so a light
     // flipped at 6:05 PM would otherwise stay wrong all night. Once per
@@ -730,6 +737,7 @@ export class Scheduler extends EventEmitter {
     // lights — the "Save timing" bug), but the debt stays recorded so the
     // start timer below re-fires this method at candle lighting and the
     // entering-Shabbos snap still happens.
+    if (active && paused) this.#caughtUpClusterId = active.id; // nothing to catch up to
     if (active && active.id !== this.#caughtUpClusterId) {
       if (catchup && (becameActive || timeActive)) {
         this.#caughtUpClusterId = active.id;

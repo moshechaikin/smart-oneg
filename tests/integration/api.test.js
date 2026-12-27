@@ -226,6 +226,37 @@ describe('API', () => {
     expect(cal.body.length).toBeGreaterThanOrEqual(4); // shabbosim + 2 YT clusters
   });
 
+  it('a Shabbos preview leaves out away mode\'s weekday evenings; away=0 leaves away mode out entirely', async () => {
+    // Away from Tuesday 3pm to the Monday after Shabbos. The preview compiles a
+    // week around the date, which dragged the trip's simulated weekday evenings
+    // into Shabbos previews (this week's Shabbos showed next Tue/Wed).
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-26T17:00:00Z'));
+    configStore.update({
+      location: { zip: '10952', lat: 41.1126, lng: -74.0176, city: 'Monsey', state: 'NY', tzid: 'America/New_York' },
+      zones: [3, 4, 5, 6].map((id) => ({ id, name: `L${id}`, area: 'Room', friendlyName: `Light ${id}`, dimmable: true, enforce: false })),
+    });
+    // lights on Shabbos afternoon and never turned off: away mode closes them after havdalah
+    await request(app).put('/api/schedules/shabbos/default').send({
+      rules: [3, 4, 5, 6].map((zone) => ({ label: `on ${zone}`, action: { type: 'setLevel', zone, level: 100 }, trigger: { kind: 'fixed', time: '12:00' } })),
+    }).expect(200);
+    configStore.update({ awayMode: { enabled: true, from: '2026-12-29', to: '2027-01-04', start: '2026-12-29T15:00', end: '2027-01-04T17:00' } });
+
+    const ruleIds = (body) => new Set(body.actions.map((a) => a.source?.ruleId));
+    for (const date of ['2026-12-26', '2027-01-02']) {
+      const ids = ruleIds((await request(app).get(`/api/timeline?date=${date}`).expect(200)).body);
+      expect(ids.has('away-sim')).toBe(false);
+      expect(ids.has('away-end-off')).toBe(false);
+    }
+    // the covered Shabbos itself is still shown as away mode runs it
+    const covered = (await request(app).get('/api/timeline?date=2027-01-02').expect(200)).body;
+    expect(ruleIds(covered).has('away-motzei-off')).toBe(true);
+    // the schedule editor's view: the rules as written, no away mode at all
+    const plain = (await request(app).get('/api/timeline?date=2027-01-02&away=0').expect(200)).body;
+    expect([...ruleIds(plain)].some((id) => String(id).startsWith('away-'))).toBe(false);
+    expect(plain.actions.filter((a) => a.level === 100)).toHaveLength(4);
+  });
+
   it('manual command during an active cluster demands explicit confirmation', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2025-04-12T18:00:00Z')); // mid-Shabbos-Erev-Pesach
@@ -331,6 +362,26 @@ describe('API', () => {
       const res = await agent.post('/api/away-mode').send({ enabled: true, from: today(), to: null }).expect(200);
       expect(res.body).toMatchObject({ enabled: true, from: today(), to: null });
       expect(configStore.get().awayMode).toMatchObject({ enabled: true, from: today(), to: null });
+    });
+
+    it('pause ("do nothing while I\'m away"): stored, reported by health, and its Shabbos previews empty', async () => {
+      const agent = await login();
+      configStore.update({
+        zones: [{ id: 3, name: 'Main', area: 'Dining', friendlyName: 'Dining', dimmable: true, enforce: false }],
+        schedules: { shabbos: { default: { rules: [{ id: 'on', label: 'on', enabled: true, action: { type: 'setLevel', zone: 3, level: 100 }, trigger: { kind: 'fixed', time: '12:00' } }] } } },
+      });
+      const shabbos = (await agent.get('/api/away-presets').expect(200)).body.shabbosos[0];
+      expect((await agent.get(`/api/timeline?date=${shabbos.from}`).expect(200)).body.actions.length).toBeGreaterThan(0);
+
+      const res = await agent.post('/api/away-mode').send({ enabled: true, pause: true, from: shabbos.from, to: shabbos.to, label: shabbos.label }).expect(200);
+      expect(res.body).toMatchObject({ enabled: true, pause: true });
+      expect(configStore.get().awayMode).toMatchObject({ enabled: true, pause: true, from: shabbos.from });
+      expect((await agent.get('/api/health').expect(200)).body.away).toMatchObject({ active: true, pause: true });
+      expect((await agent.get(`/api/timeline?date=${shabbos.from}`).expect(200)).body.actions).toEqual([]);
+
+      // the regular, lived-in away mode is the default
+      await agent.post('/api/away-mode').send({ enabled: true, from: shabbos.from, to: shabbos.to }).expect(200);
+      expect(configStore.get().awayMode.pause).toBe(false);
     });
 
     it('treats an omitted `to` the same as null', async () => {

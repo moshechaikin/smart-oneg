@@ -52,8 +52,11 @@ export function defaultConfig() {
     // alongside guest mode unless both cover the same Shabbos/Yom Tov. Auto-expires after `to`. Opt-in `start`/`end`
     // (local 'YYYY-MM-DDTHH:mm') extend it past Shabbos/Yom Tov into the days
     // around it, with simulated weekday evenings; null = Shabbos/Yom Tov only.
+    // `pause: true` is the other way to be away: SmartOneg leaves the house
+    // alone on the covered Shabbosim / Yom Tov (no rules, reminders or Child
+    // Lock), for a home that's secure anyway or run by its own automations.
     awayMode: {
-      enabled: false, from: null, to: null, start: null, end: null, label: null,
+      enabled: false, pause: false, from: null, to: null, start: null, end: null, label: null,
       jitterMin: 15, shortenPct: 25, quietFrom: '23:00', quietTo: '06:00', varyPct: 18,
       seed: nanoid(10),
     },

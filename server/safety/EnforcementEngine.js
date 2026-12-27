@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { blinkLevels } from '../devices/DeviceBus.js';
 import { ZoneLock } from '../engine/ZoneLock.js';
 import { driveZone } from '../engine/driveZone.js';
-import { isMomentary } from '../engine/zoneKinds.js';
+import { isMomentary, followsOwnProgram } from '../engine/zoneKinds.js';
 
 // The override "window" is the maximum gap allowed BETWEEN two consecutive
 // presses for the second to keep counting toward the manual-hold threshold.
@@ -196,6 +196,7 @@ export class EnforcementEngine extends EventEmitter {
       const expected = this.tracker.expected(zone);
       const reported = this.tracker.reported(zone);
       if (expected === undefined || reported === undefined || Math.abs(reported - expected) <= 1) return;
+      if (followsOwnProgram(this.config.get().zones.find((z) => z.id === zone), expected)) return;
       try {
         await driveZone(this, zone, expected);
         this.log?.warn({ zone, to: expected }, 'enforcement: corrected manual change');

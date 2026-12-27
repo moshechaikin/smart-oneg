@@ -20,6 +20,22 @@ const mk = () => [
 const byRule = (arr) => Object.fromEntries(arr.map((a) => [a.source.ruleId, a]));
 
 describe('applyAwayMode', () => {
+  it('pause ("do nothing"): a covered Shabbos runs nothing at all, erev and Motzei included; others are untouched', () => {
+    const c = { id: 'c-0704', startsAt: new Date(at('2025-07-04', '18:00')), endsAt: new Date(at('2025-07-05', '21:30')) };
+    const later = { id: 'c-0816', startsAt: new Date(at('2025-08-15', '19:30')), endsAt: new Date(at('2025-08-16', '20:40')) };
+    const acts = [
+      { at: at('2025-07-04', '14:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'erev', clusterId: c.id } },
+      { at: at('2025-07-04', '19:00'), zone: 2, level: 0, type: 'setLevel', source: { ruleId: 'night', clusterId: c.id } },
+      { at: at('2025-07-05', '12:00'), zone: 9, level: 100, type: 'setLevel', source: { ruleId: 'appliance', clusterId: c.id } },
+      { at: at('2025-07-05', '17:00'), zone: 2, times: 1, type: 'flash', source: { ruleId: 'reminder', clusterId: c.id } },
+      { at: at('2025-07-05', '21:45'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'motzei', clusterId: c.id } },
+      { at: at('2025-08-15', '19:00'), zone: 2, level: 100, type: 'setLevel', source: { ruleId: 'next-time', clusterId: later.id } },
+    ];
+    const out = applyAwayMode(acts, { ...opts, clusters: [c, later], awayMode: { ...base, pause: true, to: '2025-07-05' } });
+    expect(out.map((a) => a.source.ruleId)).toEqual(['next-time']);
+    expect(out.some((a) => a.source.away)).toBe(false); // no all-offs or simulated evenings
+  });
+
   it('is a no-op when disabled or unconfigured', () => {
     const a = mk();
     expect(applyAwayMode(a, { ...opts, awayMode: { ...base, enabled: false } })).toBe(a);

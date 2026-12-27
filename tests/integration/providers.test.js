@@ -143,6 +143,163 @@ describe('HomeAssistantProvider', () => {
     expect(fanCall.body).toMatchObject({ percentage: 50 });
   });
 
+  describe('resume program (level 0) on an Ecobee', () => {
+    const KITCHEN = 'climate.kitchen_ecobee_thermostat';
+    const services = (calls) => calls.filter((c) => c.path.startsWith('/api/services/')).map((c) => c.path);
+
+    it('HomeKit Controller: presses the device\'s Clear Hold button (no presets, no ecobee.* services)', async () => {
+      const { calls, port } = track(await fakeServer({
+        [`GET /api/states/${KITCHEN}`]: () => ({ entity_id: KITCHEN, state: 'heat', attributes: { temperature: 71 } }),
+        'POST /api/template': () => ['button.kitchen_ecobee_thermostat_identify', 'button.kitchen_ecobee_thermostat_clear_hold'],
+        'POST /api/services/button/press': () => [],
+      }));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      await p.setLevel(KITCHEN, 0);
+      expect(services(calls)).toEqual(['/api/services/button/press']);
+      expect(calls.find((c) => c.path === '/api/services/button/press').body).toEqual({ entity_id: 'button.kitchen_ecobee_thermostat_clear_hold' });
+      expect(calls.some((c) => c.path.includes('set_temperature'))).toBe(false); // never a temperature
+
+      // the button is remembered: no second device lookup
+      await p.setLevel(KITCHEN, 0);
+      expect(calls.filter((c) => c.path === '/api/template')).toHaveLength(1);
+    });
+
+    it('HomeKit Controller: finds a renamed Clear Hold button by its friendly name', async () => {
+      const { calls, port } = track(await fakeServer({
+        [`GET /api/states/${KITCHEN}`]: () => ({ entity_id: KITCHEN, state: 'heat', attributes: {} }),
+        'POST /api/template': () => ['button.kitchen_identify', 'button.kitchen_resume'],
+        'GET /api/states/button.kitchen_identify': () => ({ entity_id: 'button.kitchen_identify', attributes: { friendly_name: 'Kitchen Identify' } }),
+        'GET /api/states/button.kitchen_resume': () => ({ entity_id: 'button.kitchen_resume', attributes: { friendly_name: 'Kitchen Clear Hold' } }),
+        'POST /api/services/button/press': () => [],
+      }));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      await p.setLevel(KITCHEN, 0);
+      expect(calls.find((c) => c.path === '/api/services/button/press').body).toEqual({ entity_id: 'button.kitchen_resume' });
+    });
+
+    it('falls back to the default button name when the template API is unavailable', async () => {
+      const { calls, port } = track(await fakeServer({
+        [`GET /api/states/${KITCHEN}`]: () => ({ entity_id: KITCHEN, state: 'heat', attributes: {} }),
+        // no /api/template route → 404
+        'GET /api/states/button.kitchen_ecobee_thermostat_clear_hold': () => ({ entity_id: 'button.kitchen_ecobee_thermostat_clear_hold', attributes: {} }),
+        'POST /api/services/button/press': () => [],
+      }));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      await p.setLevel(KITCHEN, 0);
+      expect(services(calls)).toEqual(['/api/services/button/press']);
+    });
+
+    it('cloud ecobee integration (no Clear Hold button): uses ecobee.resume_program', async () => {
+      const { calls, port } = track(await fakeServer({
+        'GET /api/states/climate.den': () => ({ entity_id: 'climate.den', state: 'heat', attributes: { preset_modes: ['home', 'away', 'sleep', 'away_indefinitely'], preset_mode: 'temp' } }),
+        'POST /api/template': () => [],
+        'POST /api/services/ecobee/resume_program': () => [],
+      }));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      await p.setLevel('climate.den', 0);
+      expect(services(calls)).toEqual(['/api/services/ecobee/resume_program']);
+      expect(calls.find((c) => c.path === '/api/services/ecobee/resume_program').body).toEqual({ entity_id: 'climate.den', resume_all: true });
+    });
+  });
+
+  describe('comfort presets on a HomeKit Ecobee (companion select entity)', () => {
+    const KITCHEN = 'climate.kitchen_ecobee_thermostat';
+    const MODE = 'select.kitchen_ecobee_thermostat_current_mode';
+    const haStates = (mode = 'home', options = ['away', 'home', 'sleep']) => [
+      { entity_id: KITCHEN, state: 'heat', attributes: { friendly_name: 'Kitchen', temperature: 70, hvac_modes: ['off', 'heat', 'cool', 'heat_cool'] } },
+      { entity_id: MODE, state: mode, attributes: { friendly_name: 'Kitchen Current Mode', options } },
+      { entity_id: 'select.porch_effect', state: 'none', attributes: { options: ['none', 'rainbow'] } },
+    ];
+    const routes = (states) => ({
+      'GET /api/states': () => states,
+      [`GET /api/states/${KITCHEN}`]: () => states[0],
+      [`GET /api/states/${MODE}`]: () => states[1],
+      'POST /api/template': () => [MODE],
+      'POST *': () => [],
+    });
+
+    it('lists the select\'s options as presets, with its current mode', async () => {
+      const { port } = track(await fakeServer(routes(haStates('sleep'))));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      const d = (await p.listDevices()).find((x) => x.id === KITCHEN);
+      expect(d).toMatchObject({ kind: 'thermostat', presetModes: ['away', 'home', 'sleep'], preset: 'sleep' });
+    });
+
+    it('takes whatever options HA exposes (not a fixed three), and no current mode while it reads unknown', async () => {
+      const { port } = track(await fakeServer(routes(haStates('unknown', ['away', 'home', 'sleep', 'work']))));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      const d = (await p.listDevices()).find((x) => x.id === KITCHEN);
+      expect(d.presetModes).toEqual(['away', 'home', 'sleep', 'work']);
+      expect(d.preset).toBeNull();
+    });
+
+    it('sets a preset through select.select_option, not climate.set_preset_mode', async () => {
+      const { calls, port } = track(await fakeServer(routes(haStates())));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      const modes = [];
+      p.on('zoneMode', (e) => modes.push(e));
+      await p.setPreset(KITCHEN, 'away');
+      const svc = calls.filter((c) => c.path.startsWith('/api/services/'));
+      expect(svc.map((c) => c.path)).toEqual(['/api/services/select/select_option']);
+      expect(svc[0].body).toEqual({ entity_id: MODE, option: 'away' });
+      expect(modes).toContainEqual({ id: KITCHEN, preset: 'away' });
+    });
+
+    it('still uses the climate entity\'s own presets when it has them (cloud integration, Nest)', async () => {
+      const den = { entity_id: 'climate.den', state: 'heat', attributes: { temperature: 70, preset_modes: ['home', 'away', 'work'], preset_mode: 'work' } };
+      const { calls, port } = track(await fakeServer({ 'GET /api/states': () => [den], 'GET /api/states/climate.den': () => den, 'POST *': () => [] }));
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+      expect((await p.listDevices())[0]).toMatchObject({ presetModes: ['home', 'away', 'work'], preset: 'work' });
+      await p.setPreset('climate.den', 'away');
+      expect(calls.filter((c) => c.path.startsWith('/api/services/')).map((c) => c.path)).toEqual(['/api/services/climate/set_preset_mode']);
+      expect(calls.some((c) => c.path === '/api/template')).toBe(false); // no companion lookup needed
+    });
+
+    it('a pushed change of the select updates the thermostat\'s preset; a climate push leaves it alone', async () => {
+      const { port } = track(await fakeServer(routes(haStates('home'))));
+      const pushes = [
+        { entity_id: MODE, state: 'away', attributes: { options: ['away', 'home', 'sleep'] } },
+        { entity_id: KITCHEN, state: 'heat', attributes: { temperature: 62 } },
+      ];
+      class FakeWS extends EventEmitter {
+        constructor() { super(); setTimeout(() => this.emit('message', { data: JSON.stringify({ type: 'auth_required' }) }), 5); }
+        addEventListener(type, fn) { this.on(type, fn); }
+        send(raw) {
+          const msg = JSON.parse(raw);
+          if (msg.type === 'auth') setTimeout(() => this.emit('message', { data: JSON.stringify({ type: 'auth_ok' }) }), 5);
+          else if (msg.type === 'subscribe_events') {
+            pushes.forEach((s, i) => setTimeout(() => this.emit('message', {
+              data: JSON.stringify({ type: 'event', event: { data: { new_state: s } } }),
+            }), 10 + i * 10));
+          }
+        }
+        close() { this.emit('close', {}); }
+      }
+      const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: FakeWS });
+      const modes = [];
+      p.on('zoneMode', (e) => { if (e.id === KITCHEN) modes.push(e); });
+      await p.connect();
+      for (let i = 0; i < 50 && !modes.some((e) => e.hvacMode === 'heat' && modes.indexOf(e) > 0); i++) await sleep(20);
+      p.close();
+      expect(modes[0]).toMatchObject({ preset: 'home' });            // from connect's poll
+      expect(modes).toContainEqual({ id: KITCHEN, preset: 'away' }); // the select push
+      const climatePush = modes.at(-1);
+      expect(climatePush).toEqual({ id: KITCHEN, hvacMode: 'heat' }); // no preset: null would blank it
+    });
+  });
+
+  it('a resume (level 0) never announces the thermostat at 0°', async () => {
+    const { port } = track(await fakeServer({
+      'GET /api/states/climate.den': () => ({ entity_id: 'climate.den', state: 'heat', attributes: {} }),
+      'POST *': () => [],
+    }));
+    const p = new HomeAssistantProvider({ host: `127.0.0.1:${port}`, token: 't', WebSocketImpl: null });
+    const levels = [];
+    p.on('zoneLevel', (e) => levels.push(e));
+    await p.setLevel('climate.den', 0);
+    expect(levels).toEqual([]);
+  });
+
   it('pushes state_changed over the websocket → zoneLevel', async () => {
     const { port } = track(await fakeServer({ 'GET /api/states': () => STATES }));
     // fake browser-style WebSocket that drives the HA auth handshake

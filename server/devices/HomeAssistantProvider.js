@@ -23,6 +23,8 @@ import { EventEmitter } from 'node:events';
 const MOMENTARY_DOMAINS = new Set(['automation', 'script', 'scene']);
 // HA color modes that mean "can take an RGB color" (vs. only white/brightness)
 const RGB_MODES = new Set(['rgb', 'rgbw', 'rgbww', 'hs', 'xy']);
+// how long "this thermostat has no comfort-mode select" is believed before looking again
+const MODE_SELECT_RETRY_MS = 10 * 60_000;
 export class HomeAssistantProvider extends EventEmitter {
   #poll = null;
   #ws = null;
@@ -30,6 +32,8 @@ export class HomeAssistantProvider extends EventEmitter {
   #reconnectDelay = 1000;
   #closed = false;
   #celsius; // undefined until /api/config is read once; true if HA reports °C
+  #clearHoldButtons = new Map(); // climate entity_id -> its "Clear Hold" button entity_id
+  #modeSelects = new Map();      // climate entity_id -> { id: its comfort-mode select or null, at }
   connected = false;
 
   constructor({ host, token, pollSeconds = 60, logger = null, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket }) {
@@ -43,7 +47,7 @@ export class HomeAssistantProvider extends EventEmitter {
     this.WebSocket = WebSocketImpl;
   }
 
-  async #rest(pathname, body = undefined) {
+  async #rest(pathname, body = undefined, { text = false } = {}) {
     this.log?.debug({ path: pathname, method: body ? 'POST' : 'GET' }, 'home assistant request');
     const res = await this.fetch(`${this.base}${pathname}`, {
       method: body ? 'POST' : 'GET',
@@ -62,7 +66,7 @@ export class HomeAssistantProvider extends EventEmitter {
       this.log?.warn({ path: pathname, status: res.status, body, detail }, 'home assistant request failed');
       throw new Error(`home assistant ${res.status} for ${pathname}${detail ? `: ${detail}` : ''}`);
     }
-    return res.json();
+    return text ? res.text() : res.json(); // /api/template answers in plain text
   }
 
   /** All importable entities (lights, switches, plugs, climate, covers, fans,
@@ -70,6 +74,15 @@ export class HomeAssistantProvider extends EventEmitter {
   async listDevices() {
     await this.#ensureUnit();
     const states = await this.#rest('/api/states');
+    // thermostats with no presets of their own: their comfort modes live on a
+    // companion select entity (HomeKit Ecobee), read from this same snapshot
+    const byId = new Map(states.map((s) => [s.entity_id, s]));
+    const modeSelect = new Map(); // climate entity_id -> select state
+    for (const s of states) {
+      if (!s.entity_id.startsWith('climate.') || (s.attributes?.preset_modes ?? []).length) continue;
+      const sel = await this.#findModeSelect(s.entity_id, (id) => byId.get(id) ?? null);
+      if (sel && byId.get(sel)) modeSelect.set(s.entity_id, byId.get(sel));
+    }
     return states
       .filter((s) => {
         const domain = s.entity_id.split('.')[0];
@@ -96,9 +109,8 @@ export class HomeAssistantProvider extends EventEmitter {
           // exposes, so rules and the device row can offer them
           ...(s.entity_id.startsWith('climate.') ? {
             displayUnit: this.#climateCelsius(s.attributes) ? 'C' : 'F',
-            presetModes: (s.attributes?.preset_modes ?? []).filter(Boolean),
+            ...climatePresets(s, modeSelect.get(s.entity_id)),
             hvacModes: (s.attributes?.hvac_modes ?? []).filter(Boolean),
-            preset: s.attributes?.preset_mode ?? null, // current mode (for the device row)
             hvacMode: s.state ?? null,
           } : {}),
           // white color-temperature control for lights that support it
@@ -182,6 +194,12 @@ export class HomeAssistantProvider extends EventEmitter {
         ws.close?.();
       } else if (msg.type === 'event' && msg.event?.data?.new_state) {
         const s = msg.event.data.new_state;
+        // a thermostat's companion comfort-mode select changed (HomeKit Ecobee)
+        if (s.entity_id.startsWith('select.')) {
+          const climate = this.#climateForModeSelect(s.entity_id);
+          if (climate) this.emit('zoneMode', { id: climate, preset: climatePresets(null, s).preset });
+          return;
+        }
         if (!['light', 'switch', 'climate'].includes(s.entity_id.split('.')[0])) return;
         let level = entityLevel(s);
         // climate levels are read in HA's unit; the app is canonically °F, and
@@ -191,7 +209,12 @@ export class HomeAssistantProvider extends EventEmitter {
         }
         if (level != null) this.emit('zoneLevel', { id: s.entity_id, level });
         // a thermostat's preset/hvac mode can change without its setpoint
-        if (s.entity_id.startsWith('climate.')) this.emit('zoneMode', { id: s.entity_id, preset: s.attributes?.preset_mode ?? null, hvacMode: s.state ?? null });
+        // (a thermostat whose modes live on a select reports no preset here:
+        // that would blank the select's current mode on every climate update)
+        if (s.entity_id.startsWith('climate.')) {
+          const viaSelect = Boolean(this.#modeSelects.get(s.entity_id)?.id);
+          this.emit('zoneMode', { id: s.entity_id, hvacMode: s.state ?? null, ...(viaSelect ? {} : { preset: s.attributes?.preset_mode ?? null }) });
+        }
         if (s.entity_id.startsWith('light.') && s.attributes?.color_temp_kelvin != null) this.emit('zoneMode', { id: s.entity_id, kelvin: s.attributes.color_temp_kelvin });
         if (s.entity_id.startsWith('light.') && Array.isArray(s.attributes?.rgb_color)) this.emit('zoneMode', { id: s.entity_id, rgbColor: s.attributes.rgb_color });
       }
@@ -253,6 +276,9 @@ export class HomeAssistantProvider extends EventEmitter {
     } else {
       await this.#rest(`/api/services/${domain}/turn_off`, { entity_id: entityId });
     }
+    // A resumed thermostat (level 0) is not AT 0°: it goes to its schedule's
+    // setpoint, which HA reports next. Announcing 0 would flash "0°" in the UI.
+    if (domain === 'climate' && level <= 0) return;
     this.emit('zoneLevel', { id: entityId, level });
   }
 
@@ -264,8 +290,19 @@ export class HomeAssistantProvider extends EventEmitter {
     this.emit('zoneLevel', { id: entityId, level: 0 }); // still idle in the UI
   }
 
-  /** Set a thermostat's preset (Home/Away/Sleep/…) — an HA comfort mode. */
+  /** Set a thermostat's preset (Home/Away/Sleep/…): an HA comfort mode, on
+   *  the climate entity, or on its comfort-mode select when it has none. */
   async setPreset(entityId, preset) {
+    const s = await this.#rest(`/api/states/${entityId}`).catch(() => null);
+    if (!(s?.attributes?.preset_modes ?? []).length) {
+      const state = (id) => this.#rest(`/api/states/${id}`).catch(() => null);
+      const sel = await this.#findModeSelect(entityId, state);
+      if (sel) {
+        await this.#rest('/api/services/select/select_option', { entity_id: sel, option: preset });
+        this.emit('zoneMode', { id: entityId, preset });
+        return;
+      }
+    }
     await this.#rest('/api/services/climate/set_preset_mode', { entity_id: entityId, preset_mode: preset });
   }
 
@@ -420,32 +457,137 @@ export class HomeAssistantProvider extends EventEmitter {
   /**
    * Release a manual hold so the thermostat follows its own schedule again.
    * There's no single standard HA call: prefer the generic "none" preset
-   * (clears a hold on Nest/generic climate), and fall back to Ecobee's
-   * dedicated resume_program service. Never send a temperature here.
+   * (clears a hold on Nest/generic climate), then the HomeKit "Clear Hold"
+   * button (an Ecobee paired locally via HomeKit Controller), then Ecobee's
+   * cloud-integration resume_program service. Never send a temperature here.
    */
   async #resumeClimate(entityId) {
     const s = await this.#rest(`/api/states/${entityId}`).catch(() => null);
     const a = s?.attributes ?? {};
     const presets = a.preset_modes ?? [];
     // No single HA call means "resume schedule" everywhere, and the wrong one
-    // 400s/500s (e.g. ecobee.resume_program is missing on some builds, and
-    // preset "none" is invalid on an Ecobee whose presets are home/eco/away).
-    // Try each in order and stop at the first HA accepts; a resume must never
-    // surface an error (worst case the manual hold simply stays).
-    const attempts = [];
-    if (presets.includes('none')) attempts.push(['climate/set_preset_mode', { entity_id: entityId, preset_mode: 'none' }]);
-    attempts.push(['ecobee/resume_program', { entity_id: entityId, resume_all: true }]);
-    // fall back to a real "comfort"/schedule preset so the manual hold is cleared
+    // 400s/500s (ecobee.resume_program only exists with the cloud ecobee
+    // integration, and preset "none" is invalid on an Ecobee whose presets are
+    // home/eco/away). Try each in order and stop at the first HA accepts; a
+    // resume must never surface an error (worst case the hold simply stays).
+    // Each attempt resolves lazily so a lookup only runs if it's reached.
     const comfort = ['home', 'comfort', 'schedule', 'auto'].find((p) => presets.includes(p))
       ?? presets.find((p) => p !== a.preset_mode && !['away', 'eco', 'sleep'].includes(p));
-    if (comfort) attempts.push(['climate/set_preset_mode', { entity_id: entityId, preset_mode: comfort }]);
+    const attempts = [
+      () => presets.includes('none') && ['climate/set_preset_mode', { entity_id: entityId, preset_mode: 'none' }],
+      async () => {
+        const button = await this.#findClearHoldButton(entityId);
+        return button && ['button/press', { entity_id: button }];
+      },
+      () => ['ecobee/resume_program', { entity_id: entityId, resume_all: true }],
+      // fall back to a real "comfort"/schedule preset so the manual hold is cleared
+      () => comfort && ['climate/set_preset_mode', { entity_id: entityId, preset_mode: comfort }],
+    ];
 
-    for (const [svc, body] of attempts) {
+    for (const next of attempts) {
+      const attempt = await next();
+      if (!attempt) continue;
+      const [svc, body] = attempt;
       try { await this.#rest(`/api/services/${svc}`, body); return; }
       catch (err) { this.log?.warn({ svc, err: err.message }, 'thermostat resume attempt failed, trying next'); }
     }
     this.log?.warn({ entityId, presets }, 'no working resume path for this thermostat; hold left in place');
   }
+
+  /**
+   * An Ecobee paired over HomeKit Controller (HA's local path) has no presets
+   * and no ecobee.* services; HA exposes its "resume schedule" as a separate
+   * "Clear Hold" button entity on the same device. Find it by device first
+   * (survives renamed entity ids), then by HA's default naming. Only a hit is
+   * cached, so a button added later is still found without a restart.
+   */
+  async #findClearHoldButton(entityId) {
+    if (this.#clearHoldButtons.has(entityId)) return this.#clearHoldButtons.get(entityId);
+    const isClearHold = (st) => /clear[ _]?hold/i.test(`${st?.entity_id ?? ''} ${st?.attributes?.friendly_name ?? ''}`);
+    const state = (id) => this.#rest(`/api/states/${id}`).catch(() => null);
+
+    const buttons = await this.#deviceSiblings(entityId, 'button') ?? [];
+    let found = buttons.find((id) => /clear_?hold/i.test(id)) ?? null;
+    for (const id of found ? [] : buttons) {
+      if (isClearHold(await state(id))) { found = id; break; }
+    }
+    if (!found) {
+      const guess = `button.${entityId.split('.')[1]}_clear_hold`;
+      if (await state(guess)) found = guess;
+    }
+    if (found) this.#clearHoldButtons.set(entityId, found);
+    return found;
+  }
+
+  /**
+   * A thermostat's comfort modes when the climate entity has none of its own.
+   * An Ecobee over HomeKit Controller puts them on a separate select entity on
+   * the same device ("Current Mode", options home/sleep/away); whatever options
+   * HA gives it are used as-is, so any extra mode HA exposes shows up too. Found
+   * by device first, then by HA's default name. `stateOf(id)` reads an entity's
+   * state (from a bulk /api/states during a poll, so the poll costs no extra
+   * calls). A miss is retried after a while, so a mode entity that appears
+   * later (HomeKit re-paired, integration reloaded) is picked up.
+   */
+  async #findModeSelect(entityId, stateOf) {
+    const hit = this.#modeSelects.get(entityId);
+    if (hit && (hit.id || Date.now() - hit.at < MODE_SELECT_RETRY_MS)) return hit.id;
+    const isComfortSelect = (st) => {
+      const opts = (st?.attributes?.options ?? []).map((o) => String(o).toLowerCase());
+      if (!opts.length) return false;
+      return /_current_mode$/.test(st.entity_id) || ['home', 'away', 'sleep'].filter((o) => opts.includes(o)).length >= 2;
+    };
+    const siblings = await this.#deviceSiblings(entityId, 'select') ?? [];
+    const guess = `select.${entityId.split('.')[1]}_current_mode`;
+    // the default-named one first, then any other select on the device
+    const candidates = [...new Set([guess, ...siblings])];
+    let found = null;
+    for (const id of candidates) {
+      if (id === guess && siblings.length && !siblings.includes(guess)) continue; // known not on this device
+      if (isComfortSelect(await stateOf(id))) { found = id; break; }
+    }
+    this.#modeSelects.set(entityId, { id: found, at: Date.now() });
+    return found;
+  }
+
+  /** The climate entity whose comfort-mode select this is (or null). */
+  #climateForModeSelect(selectId) {
+    for (const [climate, { id }] of this.#modeSelects) if (id === selectId) return climate;
+    return null;
+  }
+
+  /**
+   * Entity ids in `domain` on the same HA device as `entityId`, via HA's
+   * template API (it alone knows the device links). Null when HA can't say:
+   * no template access, or the entity has no device.
+   */
+  async #deviceSiblings(entityId, domain) {
+    if (!/^[a-z0-9_]+\.[a-z0-9_]+$/.test(entityId)) return null; // it goes into a template
+    try {
+      const out = await this.#rest('/api/template', {
+        template: `{{ (device_entities(device_id('${entityId}')) or []) | select('match', '${domain}\\\\.') | list | tojson }}`,
+      }, { text: true });
+      const ids = JSON.parse(out);
+      return Array.isArray(ids) ? ids : null;
+    } catch (err) {
+      this.log?.debug({ entityId, domain, err: err.message }, 'device lookup via template failed; trying default names');
+      return null;
+    }
+  }
+}
+
+/**
+ * A thermostat's comfort modes and the current one: the climate entity's own
+ * presets, or else those of its companion select entity (HomeKit Ecobee). A
+ * select reads "unknown" while the thermostat runs a mode it has no option
+ * for (a custom Ecobee comfort setting HomeKit can't name): no current mode.
+ */
+function climatePresets(s, select = null) {
+  if (select) {
+    const presetModes = (select.attributes?.options ?? []).filter(Boolean);
+    return { presetModes, preset: presetModes.includes(select.state) ? select.state : null };
+  }
+  return { presetModes: (s.attributes?.preset_modes ?? []).filter(Boolean), preset: s.attributes?.preset_mode ?? null };
 }
 
 /** Keep a value within [lo, hi]; either bound may be missing (no clamp). */

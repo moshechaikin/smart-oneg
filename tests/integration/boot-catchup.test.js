@@ -118,6 +118,28 @@ describe('boot catch-up mid-Shabbos', () => {
     expect(bridge.levels.get(3)).toBe(30);
   });
 
+  it('away mode paused for this Shabbos: nothing is driven, no catch-up, Child Lock leaves a press alone', async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const { scheduler, configStore, tracker } = await bootStack({ childLock: true });
+    // an expected level left over from last week: Child Lock would act on it
+    tracker.setExpected(3, 0);
+    configStore.update({
+      enforcement: { graceSeconds: 1 },
+      awayMode: { enabled: true, pause: true, from: '2025-04-12', to: '2025-04-12', start: null, end: null, label: 'Shabbos' },
+    });
+    scheduler.recompile();
+    await sleep(250);
+    await scheduler.reconcile();
+    expect(scheduler.compiled.allActions.filter((a) => a.zone === 3 || a.zone === 9)).toEqual([]);
+    expect(bridge.levels.get(3)).toBe(0); // no catch-up to the 12:00 "on"
+    expect(bridge.levels.get(9)).toBe(0); // no reconcile either
+
+    // someone (or a Home Assistant automation) turns a Child Lock light on
+    bridge.simulateManualChange(3, 60);
+    await sleep(1600); // past the grace period a correction would wait
+    expect(bridge.levels.get(3)).toBe(60);
+  });
+
   it('reports the unconfigured YT variants for the upcoming days', async () => {
     const { scheduler } = await bootStack();
     scheduler.recompile();

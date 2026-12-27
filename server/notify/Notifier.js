@@ -226,6 +226,14 @@ export function buildMessage(event, p) {
       // opt-in explicit times: weeknight evenings are lit too
       const sim = 'Your lights will run a randomized version of your own schedule on Shabbos and Yom Tov, and on the weeknights in between a few lights turn on, dimmed, around sunset and go off by bedtime, so the house looks lived-in.';
       const handsOff = 'Any light you switch on or change yourself is left alone.';
+      if (p.pause) {
+        const until = p.startHuman
+          ? `, from ${p.startHuman}${p.endHuman ? ` until ${p.endHuman}` : ' until you turn it off'}`
+          : whenText;
+        return { title: '🏠 Away mode is on: SmartOneg is paused', tags: 'house', accent: AMBER,
+          body: `Away mode is on${until}. SmartOneg is paused for Shabbos/Yom Tov: no schedules, reminders or Child Lock, and it won't trigger or turn off Home Assistant automations. Anything Home Assistant or Lutron runs on its own still works. ${p.to || p.endHuman ? 'It turns itself off when you\'re back.' : 'It stays paused until you turn it off.'}`
+            + (p.guestOff ? ' Guest mode was on for the same Shabbos/Yom Tov, so it is now off.' : '') };
+      }
       const body = (p.startHuman && !p.endHuman
         ? `Away mode is on, from ${p.startHuman} until you turn it off. ${sim} Turning it off turns off the lights it turned on. ${handsOff}`
         : p.startHuman
@@ -235,6 +243,10 @@ export function buildMessage(event, p) {
       return { title: '🏠 Away mode is on', tags: 'house', accent: AMBER, body };
     }
     case 'away-mode-off':
+      if (p.pause) {
+        return { title: 'Away mode turned off', tags: 'house', accent: GREEN,
+          body: 'Your time away has ended, so away mode switched itself off. SmartOneg is running your schedules again, Child Lock included.' };
+      }
       return { title: 'Away mode turned off', tags: 'house', accent: GREEN,
         body: 'Your away window has ended, so away mode switched itself off and the lights it turned on are off (any you switched on or changed yourself were left alone). Schedules are back to normal.' };
     case 'test-mode-auto-exit':

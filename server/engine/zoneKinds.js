@@ -27,3 +27,15 @@ export const MOMENTARY_KINDS = new Set([
 export function isMomentary(zone) {
   return MOMENTARY_KINDS.has(zone?.kind);
 }
+
+/**
+ * A thermostat told to "resume program" (level 0) runs its own schedule: it
+ * reports that schedule's setpoint (70°, then 66° at night…), never 0, and no
+ * temperature tells "resumed" apart from "someone held it". So whatever it
+ * reports counts as in spec: comparing it to 0 flagged every resumed
+ * thermostat as a manual change, and with Child Lock on it would have re-sent
+ * the resume until the zone latched.
+ */
+export function followsOwnProgram(zone, expected) {
+  return zone?.kind === 'thermostat' && expected === 0;
+}

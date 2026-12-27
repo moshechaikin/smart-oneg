@@ -140,7 +140,7 @@ const routes = [
       const am = config.awayMode;
       if (!am?.enabled || !am.from) return { active: false, scheduled: false };
       const today = todayISO(); const in7 = plusDaysISO(7); const live = !am.to || am.to >= today;
-      return { active: live && am.from <= in7, scheduled: live && am.from > in7, label: am.label ?? null, from: am.from, to: am.to, start: am.start ?? null, end: am.end ?? null };
+      return { active: live && am.from <= in7, scheduled: live && am.from > in7, pause: Boolean(am.pause), label: am.label ?? null, from: am.from, to: am.to, start: am.start ?? null, end: am.end ?? null };
     })(),
     update: { current: 'demo', latest: 'demo', updateAvailable: false, canSelfUpdate: false },
     // per-bridge breakdown from the demo's device sources (all connected here)
@@ -290,14 +290,15 @@ const routes = [
       from = start.slice(0, 10); to = end != null ? end.slice(0, 10) : null;
     }
     if (!from || (to != null && from > to)) return demoError('A valid from/to date range is required');
-    const awayMode = { ...config.awayMode, enabled: true, from, to: to ?? null, start, end, label: label ?? null };
+    const pause = Boolean(body.pause); // "do nothing while I'm away"
+    const awayMode = { ...config.awayMode, enabled: true, pause, from, to: to ?? null, start, end, label: label ?? null };
     const gc = config.guestMode?.enabled ? guestCluster(config.guestMode.until) : null;
     const clash = awayCovers(awayMode, gc);
     if (clash && !body.replace) return { __status: 409, error: `Guest mode is on for ${gc.label}`, conflict: 'guest', label: gc.label };
     config.awayMode = awayMode;
     if (clash) config.guestMode = { enabled: false, until: null };
     saveConfig();
-    return { enabled: true, from, to: to ?? null, start, end, label: label ?? null, guestOff: clash };
+    return { enabled: true, pause, from, to: to ?? null, start, end, label: label ?? null, guestOff: clash };
   }],
 
   ['GET', /^\/api\/latches$/, () => []],

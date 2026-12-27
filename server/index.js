@@ -183,7 +183,7 @@ async function main() {
   });
   let providerFingerprint = deviceFingerprint(cfg);
 
-  const tracker = new ZoneStateTracker({ stateStore, logger: logger.child({ mod: 'tracker' }) });
+  const tracker = new ZoneStateTracker({ stateStore, configStore, logger: logger.child({ mod: 'tracker' }) });
   devices.on('zoneLevel', (e) => tracker.onZoneLevel(e));
   const notifier = new Notifier({ configStore, logger: logger.child({ mod: 'notify' }) });
   // Drive-authority: a primary always acts; a standby only when it has taken

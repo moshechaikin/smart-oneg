@@ -211,9 +211,43 @@ function optimisticBanner(patch) {
  *  banner shows/hides instantly and never covers the header/sidebar. */
 function refreshBanners() {
   root.querySelectorAll('[data-banner]').forEach((b) => b.remove());
-  const banners = [multipleBackupsBanner(), failoverBanner(), awayBanner(), testModeBanner(), scenePreviewBanner()].filter(Boolean);
+  const banners = currentBanners();
   if (banners.length) root.prepend(...banners);
   syncBannerOffset();
+}
+
+// Banner kinds on screen right now. Every navigation rebuilds the page and its
+// banners; one that was already showing must just stay put, so only a banner
+// that newly appears keeps its slide-down entrance.
+let bannersOnScreen = new Set();
+
+/** The banners to show, in order, with the entrance animation only on new ones. */
+function currentBanners() {
+  const banners = [multipleBackupsBanner(), failoverBanner(), awayBanner(), testModeBanner(), scenePreviewBanner()].filter(Boolean);
+  for (const b of banners) if (bannersOnScreen.has(b.dataset.banner)) b.classList.remove('banner-enter');
+  bannersOnScreen = new Set(banners.map((b) => b.dataset.banner));
+  return banners;
+}
+
+/**
+ * A banner's message: the full sentence from the `sm` breakpoint up, and a
+ * short one on phones, so a narrow screen reads the gist instead of an
+ * ellipsis. `truncate` keeps the wide-screen behavior of banners that clip.
+ */
+function bannerText(full, short, { truncate = false } = {}) {
+  return el('span', { class: `flex-1 min-w-0${truncate ? ' truncate' : ''}` },
+    el('span', { class: 'hidden sm:inline' }, full),
+    el('span', { class: 'sm:hidden' }, short));
+}
+
+/** "Jan 2", "Dec 29 → Jan 4" or "from Dec 26": an away window in a few characters. */
+function awayDatesShort(a) {
+  const md = (iso) => new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const f = (a.start ?? a.from)?.slice(0, 10);
+  const t = a.start ? a.end?.slice(0, 10) : a.to;
+  if (!f) return '';
+  if (!t) return `from ${md(f)}`;
+  return f === t ? md(f) : `${md(f)} → ${md(t)}`;
 }
 
 /** Away banner, shown on every page while away mode is active OR scheduled. */
@@ -225,14 +259,21 @@ function awayBanner() {
   // to the raw date range for a custom window that has no label — otherwise the
   // date would appear twice ("Shabbos · Oct 10 · Oct 10").
   const tag = awayTag(away);
-  const text = away.active
+  const text = away.active && away.pause
+    ? `Away mode${tag ? ` · ${tag}` : ''} · SmartOneg is paused for Shabbos/Yom Tov`
+    : away.active
     ? (away.start
       ? `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence, Shabbos/Yom Tov and the evenings around it.`
       : `Away mode${tag ? ` · ${tag}` : ''}, lights simulate presence during Shabbos/Yom Tov (evenings longer, brief by day).`)
     : `Away mode scheduled${tag ? ` · ${tag}` : ''}. It starts on its own.`;
-  return el('div', { 'data-banner': true, class: `banner-enter sticky top-0 z-40 text-white flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow ${away.active ? 'bg-indigo-600' : 'bg-indigo-500'}` },
+  const dates = awayDatesShort(away);
+  const short = away.active
+    ? `Away${away.pause ? ' · paused' : ''}${dates ? ` · ${dates}` : ''}`
+    // not started yet: when it starts is what matters (the card has the rest)
+    : `Away starts ${new Date(`${(away.start ?? away.from).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+  return el('div', { 'data-banner': 'away', class: `banner-enter sticky top-0 z-40 text-white flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow ${away.active ? 'bg-indigo-600' : 'bg-indigo-500'}` },
     icon('plane', 'w-4.5 h-4.5 shrink-0'),
-    el('span', { class: 'flex-1 min-w-0 truncate' }, text),
+    bannerText(text, short, { truncate: true }),
     el('button', { class: 'shrink-0 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1 transition-colors', onclick: exitAwayMode }, 'Turn off'));
 }
 
@@ -259,15 +300,15 @@ function multipleBackupsBanner() {
   if (!fo || fo.role !== 'primary' || !fo.multipleBackups) return false;
   const base = 'banner-enter sticky top-0 z-40 flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow cursor-pointer';
   return el('div', {
-    'data-banner': true, class: `${base} bg-rose-600 text-white`, role: 'button', tabindex: '0',
+    'data-banner': 'backups', class: `${base} bg-rose-600 text-white`, role: 'button', tabindex: '0',
     title: 'Open backup settings',
     // deep-link to the System tab (Primary & Backup Instance) so it's one tap
     // from the warning to where the failover/backup config lives
     onclick: () => { localStorage.setItem('settings-tab', 'system'); location.hash = '#/settings'; },
   },
     icon('alert', 'w-4.5 h-4.5 shrink-0'),
-    el('span', { class: 'flex-1 min-w-0' },
-      `Multiple backup instances detected (${fo.backupCount}). Run only ONE standby. Several will fight over the bridge and can disrupt Child Lock, so shut the extras down.`));
+    bannerText(`Multiple backup instances detected (${fo.backupCount}). Run only ONE standby. Several will fight over the bridge and can disrupt Child Lock, so shut the extras down.`,
+      `${fo.backupCount} backups running · keep only one`));
 }
 
 /**
@@ -281,25 +322,29 @@ function failoverBanner() {
   if (!fo || fo.role !== 'standby') return false;
   const secs = fo.pollSeconds ? `${fo.pollSeconds}s` : 'a few seconds';
   const base = 'banner-enter sticky top-0 z-40 flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow';
-  const mk = (color, ic, text) => el('div', { 'data-banner': true, class: `${base} ${color}` },
-    icon(ic, 'w-4.5 h-4.5 shrink-0'), el('span', { class: 'flex-1 min-w-0' }, text));
+  const mk = (color, ic, text, short) => el('div', { 'data-banner': 'failover', class: `${base} ${color}` },
+    icon(ic, 'w-4.5 h-4.5 shrink-0'), bannerText(text, short));
   if (fo.active) {
     // release needs several consecutive healthy checks (deliberate hysteresis,
     // so a flapping primary can't cause churn), say so, or the ~minute where
     // the primary is back but the backup still shows ACTIVE looks stuck
     if (fo.primaryReachable === true) {
       return mk('bg-amber-500 text-stone-950', 'refresh',
-        'Primary is BACK online, verifying it stays healthy, then handing control back automatically (under a minute).');
+        'Primary is BACK online, verifying it stays healthy, then handing control back automatically (under a minute).',
+        'Primary back · handing control back');
     }
     return mk('bg-rose-600 text-white', 'alert',
-      `Primary is DOWN, this backup is now ACTIVE and controlling the lights. Rechecking every ${secs}; control hands back automatically when the primary returns.`);
+      `Primary is DOWN, this backup is now ACTIVE and controlling the lights. Rechecking every ${secs}; control hands back automatically when the primary returns.`,
+      'Primary down · backup in control');
   }
   if (fo.primaryReachable === false) {
     return mk('bg-rose-600 text-white', 'alert',
-      `Cannot reach the primary${fo.primaryUrl ? ` at ${fo.primaryUrl}` : ''}, retrying every ${secs}. This backup will take over if it stays down.`);
+      `Cannot reach the primary${fo.primaryUrl ? ` at ${fo.primaryUrl}` : ''}, retrying every ${secs}. This backup will take over if it stays down.`,
+      'Can\'t reach the primary · retrying');
   }
   return mk('bg-sky-600 text-white', 'refresh',
-    'Standby mode, mirroring the primary. This backup takes over automatically if the primary ever goes down.');
+    'Standby mode, mirroring the primary. This backup takes over automatically if the primary ever goes down.',
+    'Standby · mirroring the primary');
 }
 
 async function exitTestMode() {
@@ -369,10 +414,11 @@ async function exitScenePreview() {
 function scenePreviewBanner() {
   const sp = healthCache?.scenePreview;
   if (!sp?.active) return false;
-  return el('div', { 'data-banner': true, class: 'banner-enter sticky top-0 z-40 bg-teal-600 text-white flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow' },
+  return el('div', { 'data-banner': 'scene-preview', class: 'banner-enter sticky top-0 z-40 bg-teal-600 text-white flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow' },
     icon('layers', 'w-4.5 h-4.5 shrink-0'),
-    el('span', { class: 'flex-1 min-w-0 truncate' }, `Scene preview: “${sp.name}”, your lights are showing this scene.`),
-    el('button', { class: 'shrink-0 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1 transition-colors', onclick: exitScenePreview }, 'Exit & restore'));
+    bannerText(`Scene preview: “${sp.name}”, your lights are showing this scene.`, `Previewing “${sp.name}”`, { truncate: true }),
+    el('button', { class: 'shrink-0 rounded-lg bg-white/15 hover:bg-white/25 px-3 py-1 transition-colors', onclick: exitScenePreview },
+      el('span', { class: 'hidden sm:inline' }, 'Exit & restore'), el('span', { class: 'sm:hidden' }, 'Restore')));
 }
 
 /** Fixed banner shown on every page while test mode is active. */
@@ -380,6 +426,8 @@ function testModeBanner() {
   const tm = healthCache?.testMode;
   if (!tm?.active) return false;
   const when = tm.virtualNow ? new Date(tm.virtualNow).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
+  // phones: the simulated weekday and time are what matter at a glance
+  const whenShort = tm.virtualNow ? new Date(tm.virtualNow).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
   const steps = testModeSteps.get();
   const idx = testModeSteps.index();
   const cooldownSec = testModeSteps.throttleRemainingSec();
@@ -390,10 +438,10 @@ function testModeBanner() {
   }, icon(ic, 'w-4.5 h-4.5'));
   // safe-top-pad: in the iOS PWA the banner must start below the status bar
   // (clock/battery), not underneath it
-  return el('div', { 'data-banner': true, class: 'banner-enter sticky top-0 z-40 bg-amber-500 text-stone-950 flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow' },
+  return el('div', { 'data-banner': 'test-mode', class: 'banner-enter sticky top-0 z-40 bg-amber-500 text-stone-950 flex items-center gap-2 px-4 safe-top-pad pb-2 text-[14px] font-semibold shadow' },
     icon('alert', 'w-4.5 h-4.5 shrink-0'),
-    el('span', { class: 'flex-1 min-w-0 truncate' },
-      `TEST MODE, simulating ${tm.label ? `${tm.label}, ` : ''}${when}. Lights are being driven for real.`),
+    bannerText(`TEST MODE, simulating ${tm.label ? `${tm.label}, ` : ''}${when}. Lights are being driven for real.`,
+      `TEST · ${whenShort}`, { truncate: true }),
     steps?.length && arrowBtn('Previous rule', 'chevronLeft', () => testModeSkip(-1), idx <= 0),
     cooling && el('span', {
       class: 'shrink-0 text-[13px] font-bold tabular-nums opacity-80',
@@ -401,7 +449,8 @@ function testModeBanner() {
       title: 'Cooling down so the bridge isn’t flooded',
     }, `${cooldownSec}s`),
     steps?.length && arrowBtn('Next rule', 'chevronRight', () => testModeSkip(1), idx >= steps.length - 1),
-    el('button', { class: 'shrink-0 rounded-lg bg-stone-950/15 hover:bg-stone-950/25 px-3 py-1 transition-colors', onclick: exitTestMode }, 'Exit test mode'));
+    el('button', { class: 'shrink-0 rounded-lg bg-stone-950/15 hover:bg-stone-950/25 px-3 py-1 transition-colors', onclick: exitTestMode },
+      el('span', { class: 'hidden sm:inline' }, 'Exit test mode'), el('span', { class: 'sm:hidden' }, 'Exit')));
 }
 
 /** Sticky banners live above the sticky header/sidebar; publish their combined
@@ -431,11 +480,7 @@ function shell(contentNode, route) {
       + 'px-2.5 py-1 text-xs font-medium text-white shadow-lg opacity-0 transition-opacity duration-150 group-hover:opacity-100',
   }, 'About SmartOneg');
   mount(clear(root),
-    multipleBackupsBanner(),
-    failoverBanner(),
-    awayBanner(),
-    testModeBanner(),
-    scenePreviewBanner(),
+    ...currentBanners(),
     // Banners above are sticky, so they still occupy their height in normal
     // flow; a plain min-h-screen (100vh) below them makes the page taller than
     // the viewport by exactly the banner height (a phantom scroll on pages

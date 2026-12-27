@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { el, clear, mount, toast, modal, field, select, groupedSelect, pageHeader, todayISO, localISO, colorControl, rgbToHex, setNavGuard } from '../ui.js';
 import { icon } from '../icons.js';
-import { timelineView, clusterDayLabels, guestPreviewNote, awayPreviewNote, guestOverlayToggle } from '../components/timeline.js';
+import { timelineView, clusterDayLabels, guestPreviewNote, guestOverlayToggle } from '../components/timeline.js';
 import { ZMANIM, zmanLabel } from '../zman-names.js';
 import { pdfSplitButton } from '../components/pdf-buttons.js';
 
@@ -331,7 +331,7 @@ async function render(container) {
   const locale = settings.display?.locale ?? 'ashkenazi';
   const dayLabel = (dt) => dayTypeLabel(dt, locale);
   const groupName = (key) => GROUP_NAMES[locale]?.[key] ?? GROUP_NAMES.ashkenazi[key];
-  const ctx = { meta, schedules, zones, scenes, upcoming, allClusters, container, dayLabel, groupName, guestOn: Boolean(settings.guestMode?.enabled), awayMode: settings.awayMode };
+  const ctx = { meta, schedules, zones, scenes, upcoming, allClusters, container, dayLabel, groupName, guestOn: Boolean(settings.guestMode?.enabled) };
   // only an open editor can hold unsaved changes; keep the GLOBAL nav guard in
   // sync so leaving via ANY nav item (Devices, etc.) prompts — not just the
   // Schedules tab (which is special-cased via schedulesNavReset)
@@ -630,7 +630,7 @@ function holidayTimeline(ctx, clusters, name) {
     let results = cache[key];
     if (!results) {
       results = await Promise.all(clusters.map((c) =>
-        api.get(`/api/timeline?date=${c.days[0].date}&guest=${showGuest ? '1' : '0'}`).then((tl) => ({ tl, c }))));
+        api.get(`/api/timeline?date=${c.days[0].date}&guest=${showGuest ? '1' : '0'}&away=0`).then((tl) => ({ tl, c }))));
       cache[key] = results;
     }
     const sections = results.filter((r) => r.tl.actions.length > 0);
@@ -715,7 +715,7 @@ function renderOverview({ meta, schedules, upcoming, container, dayLabel, groupN
 /* ── day editor: variant chips + erev / day sections ────────────────────── */
 
 function renderEditor(ctx) {
-  const { meta, schedules, zones, scenes, upcoming, container, dayLabel, guestOn, awayMode } = ctx;
+  const { meta, schedules, zones, scenes, upcoming, container, dayLabel, guestOn } = ctx;
   const variants = meta.variants[state.dayType] ?? ['default'];
   if (!variants.includes(state.variant)) state.variant = 'default';
   const sched = schedules[state.dayType]?.[state.variant];
@@ -1026,6 +1026,7 @@ function renderEditor(ctx) {
       try {
         const tl = await api.post('/api/timeline/preview', {
           draft: { dayType: state.dayType, variant: state.variant, rules: candidates, inheritsRegular: false, removedIds: [] },
+          away: '0',
         });
         const flagged = new Map();
         for (const c of tl.conflicts ?? []) {
@@ -1422,9 +1423,9 @@ function renderEditor(ctx) {
             rules: sortRulesByTime(syncConditionDays(structuredClone(rules))),
             inheritsRegular: inh.on, removedIds: inh.removedIds,
           },
-          date: previewDate, guest: guestFlag,
+          date: previewDate, guest: guestFlag, away: '0',
         })
-        : await api.get(`/api/timeline?date=${previewDate}${guestFlag != null ? `&guest=${guestFlag}` : ''}`);
+        : await api.get(`/api/timeline?date=${previewDate}${guestFlag != null ? `&guest=${guestFlag}` : ''}&away=0`);
       const cluster = tl.clusters[0];
       previewCluster = cluster ?? null;
       // Scope the preview to just THIS day's rules (its erev + the day itself),
@@ -1483,8 +1484,6 @@ function renderEditor(ctx) {
         isGuestPreview && guestActions.some((a) => a.source?.guest) && guestPreviewNote({ forced: !guestOn }),
         // "forced" (what-if) unless guest mode is actually live
         !isGuestPreview && showGuestOverlay && guestActions.some((a) => a.source?.guest) && guestPreviewNote({ forced: !guestOn }),
-        // away mode shapes this preview only when the shown occurrence is inside its window
-        awayMode?.enabled && awayMode.from && previewDate >= awayMode.from && previewDate <= awayMode.to && awayPreviewNote(),
         shownActions.length === 0
           ? el('p', { class: 'hint' }, 'Nothing to preview. Add rules above.')
           : timelineView(shownActions, {
@@ -1542,7 +1541,7 @@ function renderEditor(ctx) {
     const match = nextOccurrence(state.dayType, state.variant);
     const previewDate = match?.date ?? await farNextDate;
     if (!previewDate) return { conflicts: 0, skipped: 0 };
-    const tl = await api.get(`/api/timeline?date=${previewDate}${state.variant === 'guest' ? '&guest=1' : ''}`);
+    const tl = await api.get(`/api/timeline?date=${previewDate}${state.variant === 'guest' ? '&guest=1' : ''}&away=0`);
     const conflicts = (tl.conflicts ?? []).filter((c) => !c.actions || c.actions.some((a) => a.source?.dayType === state.dayType));
     const skipped = (tl.report?.skippedRules ?? []).filter((s) => s.dayType === state.dayType);
     return { conflicts: conflicts.length, skipped: skipped.length };

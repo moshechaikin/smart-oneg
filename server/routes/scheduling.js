@@ -11,6 +11,9 @@ import { findSceneReferences, sceneDescendants } from '../engine/references.js';
 import { yomTovSheet, shabbosYearSheet, FESTIVALS } from '../pdf/zmanimSheet.js';
 import { omerSheet } from '../pdf/omerSheet.js';
 
+// away mode's weekday-only actions, kept out of Shabbos / Yom Tov previews
+const AWAY_WEEKDAY_RULES = new Set(['away-sim', 'away-end-off']);
+
 export function schedulingRouter({ configStore, scheduler, notifier = null }) {
   const router = Router();
 
@@ -217,7 +220,7 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
   // Shared compile used by both the (memoized, saved-config) GET and the
   // (draft, un-memoized) POST preview. `schedules` lets the POST overlay the
   // editor's UNSAVED working rules so the timeline reflects them before Save.
-  const buildTimeline = (cfg, { date, forceGuest, forceGuestOff, forceAway, schedules }) => {
+  const buildTimeline = (cfg, { date, forceGuest, forceGuestOff, forceAway, forceAwayOff, schedules }) => {
     const calendar = calendarFor(cfg);
     const clusters = calendar.clusters(date, date);
     const compiler = new TimelineCompiler({
@@ -226,11 +229,19 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
       guestUntil: forceGuest ? null : (cfg.guestMode?.until ? new Date(cfg.guestMode.until).getTime() : null),
       awayMode: forceAway
         ? { ...cfg.awayMode, enabled: true, from: date, to: date, start: null, end: null }
-        : (cfg.awayMode?.enabled ? cfg.awayMode : null),
+        : (cfg.awayMode?.enabled && !forceAwayOff ? cfg.awayMode : null),
       zones: cfg.zones,
     });
-    const from = Date.parse(`${date}T00:00:00Z`) - 2 * 86400_000;
-    const { allActions, report } = compiler.compile(clusters, from, from + 7 * 86400_000);
+    // Two days before the date to five after, from the house's LOCAL midnight
+    // (UTC midnight is the evening before in the Americas).
+    const day0 = DateTime.fromISO(date, { zone: cfg.location.tzid }).startOf('day');
+    const compiled = compiler.compile(clusters, day0.minus({ days: 2 }).toMillis(), day0.plus({ days: 5 }).toMillis());
+    const { report } = compiled;
+    // A Shabbos / Yom Tov preview shows that Shabbos / Yom Tov. Away mode's
+    // simulated WEEKDAY evenings (and its end-of-window all-off) belong to no
+    // cluster: the week around the date would otherwise drag in evenings of
+    // the trip before or after it. They still run; the away note says so.
+    const allActions = compiled.allActions.filter((a) => !AWAY_WEEKDAY_RULES.has(a.source?.ruleId));
     const conflicts = new ConflictDetector({ tzid: cfg.location.tzid, zones: cfg.zones }).detect(allActions, clusters);
     // Whether a guest overlay is even possible here: does any day-type in the
     // clusters have guest rules? Drives the "show guest overlay" toggle so it
@@ -250,13 +261,16 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
     // guest mode is globally on (the "show/hide guest overlay" toggle).
     forceGuestOff: src.guest === '0' || src.guest === 'false' || src.guest === false,
     forceAway: src.away === '1' || src.away === 'true' || src.away === true,
+    // away=0 leaves away mode out even while it's on: the schedule editor shows
+    // the rules as written, not the trip's randomized version of them.
+    forceAwayOff: src.away === '0' || src.away === 'false' || src.away === false,
   });
 
   router.get('/timeline', (req, res) => {
     const cfg = configStore.get();
     if (!cfg.location.lat) return res.status(400).json({ error: 'location not configured' });
     const p = timelineParams(req.query);
-    res.json(memoized(`tl|${cfg.configVersion}|${p.date}|${p.forceGuest}|${p.forceGuestOff}|${p.forceAway}`,
+    res.json(memoized(`tl|${cfg.configVersion}|${p.date}|${p.forceGuest}|${p.forceGuestOff}|${p.forceAway}|${p.forceAwayOff}`,
       () => buildTimeline(cfg, { ...p, schedules: cfg.schedules })));
   });
 
@@ -428,7 +442,9 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
     }
     // Guest mode stays on unless this window covers ITS Shabbos/Yom Tov (the
     // one real clash): then say so (409) unless the caller confirmed.
-    const awayMode = { ...cfg.awayMode, enabled: true, from, to, start, end, label: label ?? null };
+    // pause = "do nothing while I'm away" instead of simulating presence
+    const pause = Boolean(req.body?.pause);
+    const awayMode = { ...cfg.awayMode, enabled: true, pause, from, to, start, end, label: label ?? null };
     const gc = cfg.guestMode?.enabled ? guestCluster(cfg) : null;
     const clash = awayCovers(awayMode, gc, cfg.location.tzid);
     if (clash && !req.body?.replace) {
@@ -439,11 +455,11 @@ export function schedulingRouter({ configStore, scheduler, notifier = null }) {
     configStore.update({ awayMode, ...(clash ? { guestMode: { enabled: false, until: null } } : {}) });
     scheduler.recompile();
     notifier?.send('away-mode-on', {
-      label: label ?? null, from: shortDate(from), to: to ? shortDate(to) : null,
+      pause, label: label ?? null, from: shortDate(from), to: to ? shortDate(to) : null,
       ...(start ? { startHuman: humanLocal(start), endHuman: end ? humanLocal(end) : null } : {}),
       guestOff: Boolean(clash),
     });
-    res.json({ enabled: true, from, to, start, end, label: label ?? null, guestOff: clash });
+    res.json({ enabled: true, pause, from, to, start, end, label: label ?? null, guestOff: clash });
   });
 
   router.post('/compile', (_req, res) => {
