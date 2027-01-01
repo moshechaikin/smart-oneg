@@ -102,7 +102,7 @@ export class HomebridgeProvider extends EventEmitter {
 
   async setLevel(uniqueId, level, _fadeSec = 0) {
     if (level > 0 && (this.#dimmable.get(uniqueId) ?? false) && level < 100) {
-      // Brightness implies On on HomeKit accessories
+      // HomeKit accessories turn on when Brightness is set (no separate On write needed)
       await this.#req(`/api/accessories/${uniqueId}`, {
         method: 'PUT', body: { characteristicType: 'Brightness', value: Math.round(level) },
       });

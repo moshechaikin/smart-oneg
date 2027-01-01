@@ -81,8 +81,10 @@ async function viewPdfNative(label, href) {
  * PDF viewer, the attached segment downloads it. Mobile / installed PWA: the
  * labeled segment opens the native iOS viewer directly, and the attached segment
  * is Share / Print (the iOS share sheet).
+ * `label` names the document (tooltips, share title, filename); `text` is the
+ * visible button text, defaulting to the label.
  */
-export function pdfSplitButton(label, viewHref) {
+export function pdfSplitButton(label, viewHref, text = label) {
   const seg = 'inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-stone-700 dark:text-stone-200 '
     + 'bg-white dark:bg-stone-900 hover:bg-stone-50 dark:hover:bg-stone-800 transition-colors';
   // PDFs are rendered by the server; in the static demo there's no server, so
@@ -92,7 +94,7 @@ export function pdfSplitButton(label, viewHref) {
       class: 'inline-flex items-center gap-1.5 rounded-xl border border-stone-200 dark:border-stone-700 px-3 py-1.5 '
         + 'text-sm font-medium text-stone-400 dark:text-stone-500 opacity-60 cursor-not-allowed',
       title: 'PDF export runs on the server, available in the installed app, not the demo.',
-    }, icon('eye', 'w-4 h-4'), label);
+    }, icon('eye', 'w-4 h-4'), text);
   }
   const mobile = isMobile();
   const dlHref = `${viewHref}${viewHref.includes('?') ? '&' : '?'}download=1`;
@@ -103,10 +105,10 @@ export function pdfSplitButton(label, viewHref) {
       ? el('button', {
         class: seg, title: `View ${label}`, type: 'button',
         onclick: () => viewPdfNative(label, viewHref),
-      }, icon('eye', 'w-4 h-4'), label)
+      }, icon('eye', 'w-4 h-4'), text)
       : el('a', {
         class: seg, href: viewHref, title: `View ${label}`, target: '_blank',
-      }, icon('eye', 'w-4 h-4'), label),
+      }, icon('eye', 'w-4 h-4'), text),
     // attached segment, Share/Print on mobile, Download on desktop
     mobile
       ? el('button', {

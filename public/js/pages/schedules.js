@@ -223,7 +223,7 @@ function zmanimPdfBlock(groupKey) {
   const wrap = (title, desc, viewHref) => el('div', { class: 'mt-5 pt-4 border-t border-stone-100 dark:border-stone-800' },
     el('div', { class: 'flex items-center gap-2 font-semibold text-[15px] mb-1' }, icon('book', 'w-4 h-4 text-accent-600 dark:text-accent-400'), title),
     el('p', { class: 'hint mb-3' }, desc),
-    el('div', { class: 'flex flex-wrap gap-2.5' }, pdfSplitButton('View PDF', viewHref)));
+    el('div', { class: 'flex flex-wrap gap-2.5' }, pdfSplitButton(title, viewHref, 'View PDF')));
   if (fest) {
     return el('div', {},
       wrap('Printable Zmanim',
